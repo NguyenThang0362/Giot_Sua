@@ -254,6 +254,21 @@ export const QuickLogSheet: React.FC<Props> = ({
     }
   }, [open, isEditing, type, milkSource, matchingBags, selectedBagId]);
 
+  const effectiveTotalMl =
+    type === 'pump' && splitSides ? Math.min(MAX_AMOUNT_ML, leftMl + rightMl) : amountMl;
+
+  // Smart default for "Còn dư, cất tiếp" vs "Đã dùng hết" unless user manually toggled
+  useEffect(() => {
+    if (!open || isEditing || !selectedBag || manualBagMode) return;
+    const orig = getBagOriginalMl(selectedBag);
+    const rem = getBagRemainingMl(selectedBag);
+    if (orig > 0) {
+      setKeepBagRemaining(effectiveTotalMl < rem);
+    } else {
+      setKeepBagRemaining(true);
+    }
+  }, [open, isEditing, selectedBag, effectiveTotalMl, manualBagMode]);
+
   if (!open) return null;
 
   const adjustTimeOffset = (deltaMin: number) => {
@@ -279,21 +294,6 @@ export const QuickLogSheet: React.FC<Props> = ({
     setRightMl(clamped);
     setRightDraft(String(clamped));
   };
-
-  const effectiveTotalMl =
-    type === 'pump' && splitSides ? Math.min(MAX_AMOUNT_ML, leftMl + rightMl) : amountMl;
-
-  // Smart default for "Còn dư, cất tiếp" vs "Đã dùng hết" unless user manually toggled
-  useEffect(() => {
-    if (!open || isEditing || !selectedBag || manualBagMode) return;
-    const orig = getBagOriginalMl(selectedBag);
-    const rem = getBagRemainingMl(selectedBag);
-    if (orig > 0) {
-      setKeepBagRemaining(effectiveTotalMl < rem);
-    } else {
-      setKeepBagRemaining(true);
-    }
-  }, [open, isEditing, selectedBag, effectiveTotalMl, manualBagMode]);
 
   const handleSelectBag = (bag: StashBag) => {
     setSelectedBagId(bag.id);
