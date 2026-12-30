@@ -161,16 +161,8 @@ export function saveActiveDirectTimer(timer: ActiveDirectTimer | null): void {
   }
 }
 
-export function getSavedServerOffsetMs(): number {
-  const raw = parseInt(safeGet(KEYS.serverOffset) || '0', 10);
-  if (!Number.isFinite(raw)) return 0;
-  // Ignore absurdly stale offsets (> 24h)
-  if (Math.abs(raw) > 24 * 60 * 60 * 1000) return 0;
-  return raw;
-}
-
-export function saveServerOffsetMs(offsetMs: number): void {
-  safeSet(KEYS.serverOffset, String(Math.round(offsetMs)));
+export function clearSavedServerOffsetMs(): void {
+  safeRemove(KEYS.serverOffset);
 }
 
 export function getLastReloadBuildId(): string | null {

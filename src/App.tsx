@@ -67,7 +67,7 @@ import type {
 import { getDayKey } from './lib/time';
 
 function GiotSuaApp() {
-  const { nowMs, updateServerOffset } = useRealClock();
+  const { nowMs } = useRealClock();
   const isOnline = useOnlineStatus();
 
   const [familyId, setFamilyId] = useState<string>(() => getSavedFamilyId());
@@ -99,7 +99,6 @@ function GiotSuaApp() {
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const offsetMeasuredRef = useRef(false);
   const mainRef = useRef<HTMLElement | null>(null);
   const currentTabRef = useRef<AppTab>('dashboard');
   currentTabRef.current = tab;
@@ -277,11 +276,6 @@ function GiotSuaApp() {
         saveCachedFamily(docData);
         setLoadingFamily(false);
         setFatalError(null);
-        // One-time server clock offset calibration using real Firestore updatedAt
-        if (!offsetMeasuredRef.current && docData.updatedAt) {
-          offsetMeasuredRef.current = true;
-          updateServerOffset(docData.updatedAt.toMillis());
-        }
       },
       (err) => {
         setLoadingFamily(false);
@@ -316,7 +310,7 @@ function GiotSuaApp() {
       unsubLogs();
       unsubStash();
     };
-  }, [familyId, updateServerOffset]);
+  }, [familyId]);
 
   // Surface Firestore fatal errors through ErrorBoundary
   if (fatalError && !fatalError.includes('Không tìm thấy dữ liệu')) {
@@ -332,7 +326,6 @@ function GiotSuaApp() {
     tabScrollRef.current = { dashboard: 0, stash: 0, history: 0, settings: 0 };
     window.history.replaceState({ __gsTab: 'dashboard', __gsDepth: 0, __gsScrollY: 0 }, '');
     setFatalError(null);
-    offsetMeasuredRef.current = false;
   };
 
   const handleLeaveFamily = () => {
