@@ -130,6 +130,10 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'volumeMl',
+          'originalVolumeMl',
+          'usedMl',
+          'usedCount',
+          'usedAt',
           'storage',
           'pumpedAt',
           'thawedAt',
@@ -141,6 +145,10 @@ service cloud.firestore {
           'updatedAt'
         ])
         && data.volumeMl is int && data.volumeMl >= 0 && data.volumeMl <= 1000
+        && (!('originalVolumeMl' in data) || (data.originalVolumeMl is int && data.originalVolumeMl >= 0 && data.originalVolumeMl <= 1000))
+        && (!('usedMl' in data) || (data.usedMl is int && data.usedMl >= 0 && data.usedMl <= 2000))
+        && (!('usedCount' in data) || (data.usedCount is int && data.usedCount >= 0 && data.usedCount <= 50))
+        && (!('usedAt' in data) || (data.usedAt is int && data.usedAt >= 0 && data.usedAt < 4102444799999))
         && data.storage in ['chilled', 'frozen']
         && data.pumpedAt is int && data.pumpedAt > 1577836800000 && data.pumpedAt < 4102444800000
         && data.thawedAt is int && data.thawedAt >= 0 && data.thawedAt < 4102444800000
@@ -226,6 +234,10 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'volumeMl',
+            'originalVolumeMl',
+            'usedMl',
+            'usedCount',
+            'usedAt',
             'storage',
             'pumpedAt',
             'thawedAt',

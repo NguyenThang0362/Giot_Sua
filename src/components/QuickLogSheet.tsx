@@ -29,6 +29,13 @@ import {
   formatTimeInputValue,
   getStashExpiryInfo,
 } from '../lib/time';
+import {
+  getBagOriginalMl,
+  getBagRemainingMl,
+  getBagUsedMl,
+  isBagOpenPartial,
+  sortAvailableBagsFifo,
+} from '../lib/stash';
 import { getSavedCaregiver, saveCaregiver } from '../lib/storage';
 import type {
   ActiveDirectTimer,
@@ -53,6 +60,8 @@ interface SavePayload {
   caregiver: string;
   note: string;
   consumeStashBagId?: string;
+  consumeBagSnapshot?: StashBag | null;
+  keepBagRemaining?: boolean;
   updateStashVolumeMl?: number;
   saveToStashStorage?: StashStorage | null;
 }
@@ -122,6 +131,8 @@ export const QuickLogSheet: React.FC<Props> = ({
   const [side, setSide] = useState<FeedSide>('both');
   const [milkSource, setMilkSource] = useState<MilkSource>('fresh');
   const [selectedBagId, setSelectedBagId] = useState<string>('');
+  const [keepBagRemaining, setKeepBagRemaining] = useState<boolean>(true);
+  const [manualBagMode, setManualBagMode] = useState<boolean>(false);
   const [saveToStash, setSaveToStash] = useState<StashStorage | null>(null);
   const [caregiver, setCaregiver] = useState<string>(() => getSavedCaregiver());
   const [note, setNote] = useState('');
@@ -132,13 +143,18 @@ export const QuickLogSheet: React.FC<Props> = ({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  // FIFO available bags matching chosen milk source
+  // FIFO available bags matching chosen milk source (open partial bags first!)
   const matchingBags = useMemo(() => {
     if (milkSource !== 'chilled' && milkSource !== 'frozen') return [];
-    return stash
-      .filter((b) => b.status === 'available' && b.storage === milkSource)
-      .sort((a, b) => a.pumpedAt - b.pumpedAt);
+    return sortAvailableBagsFifo(
+      stash.filter((b) => b.status === 'available' && b.storage === milkSource)
+    );
   }, [stash, milkSource]);
+
+  const selectedBag = useMemo(
+    () => (selectedBagId ? matchingBags.find((b) => b.id === selectedBagId) || null : null),
+    [selectedBagId, matchingBags]
+  );
 
   const conflictWarning = useMemo(() => {
     if (
@@ -214,6 +230,8 @@ export const QuickLogSheet: React.FC<Props> = ({
     setRightMl(0);
     setRightDraft('0');
     setSelectedBagId('');
+    setKeepBagRemaining(true);
+    setManualBagMode(false);
     const savedCg = getSavedCaregiver();
     setCaregiver(family.caregivers.includes(savedCg) ? savedCg : family.caregivers[0] || 'Mẹ');
     setNote('');
@@ -265,10 +283,28 @@ export const QuickLogSheet: React.FC<Props> = ({
   const effectiveTotalMl =
     type === 'pump' && splitSides ? Math.min(MAX_AMOUNT_ML, leftMl + rightMl) : amountMl;
 
+  // Smart default for "Còn dư, cất tiếp" vs "Đã dùng hết" unless user manually toggled
+  useEffect(() => {
+    if (!open || isEditing || !selectedBag || manualBagMode) return;
+    const orig = getBagOriginalMl(selectedBag);
+    const rem = getBagRemainingMl(selectedBag);
+    if (orig > 0) {
+      setKeepBagRemaining(effectiveTotalMl < rem);
+    } else {
+      setKeepBagRemaining(true);
+    }
+  }, [open, isEditing, selectedBag, effectiveTotalMl, manualBagMode]);
+
   const handleSelectBag = (bag: StashBag) => {
     setSelectedBagId(bag.id);
-    if (bag.volumeMl > 0) {
-      setAmountValue(bag.volumeMl);
+    setManualBagMode(false);
+    // Non-destructive: do NOT overwrite amountMl user already typed!
+    const orig = getBagOriginalMl(bag);
+    const rem = getBagRemainingMl(bag);
+    if (orig > 0) {
+      setKeepBagRemaining(effectiveTotalMl < rem);
+    } else {
+      setKeepBagRemaining(true);
     }
   };
 
@@ -323,22 +359,10 @@ export const QuickLogSheet: React.FC<Props> = ({
           !conflictWarning
             ? selectedBagId
             : '',
-        updateStashVolumeMl: (() => {
-          if (
-            isEditing ||
-            type !== 'feed_bottle' ||
-            (milkSource !== 'chilled' && milkSource !== 'frozen') ||
-            !selectedBagId ||
-            conflictWarning
-          ) {
-            return undefined;
-          }
-          const targetBag = stash.find((b) => b.id === selectedBagId);
-          if (targetBag && targetBag.volumeMl === 0 && effectiveTotalMl > 0) {
-            return Math.min(MAX_STASH_ML, Math.round(effectiveTotalMl));
-          }
-          return undefined;
-        })(),
+        consumeBagSnapshot:
+          !isEditing && selectedBag && !conflictWarning ? selectedBag : null,
+        keepBagRemaining:
+          !isEditing && selectedBag && !conflictWarning ? keepBagRemaining : false,
         saveToStashStorage: !isEditing && type === 'pump' ? saveToStash : null,
       };
 
@@ -501,9 +525,9 @@ export const QuickLogSheet: React.FC<Props> = ({
                       <div className="flex items-center justify-between gap-2">
                         <button
                           type="button"
-                          onClick={() => s.setVal(s.val - 10)}
+                          onClick={() => s.setVal(s.val - 5)}
                           className="min-h-[40px] min-w-[40px] rounded-xl bg-[var(--surface)] border border-[var(--border)] flex items-center justify-center"
-                          aria-label="Giảm 10ml"
+                          aria-label="Giảm 5 ml"
                         >
                           <Minus className="w-4 h-4" />
                         </button>
@@ -512,6 +536,7 @@ export const QuickLogSheet: React.FC<Props> = ({
                           inputMode="numeric"
                           pattern="[0-9]*"
                           value={s.draft}
+                          onFocus={(e) => e.currentTarget.select()}
                           onChange={(e) => {
                             const nextDraft = sanitizeNumericDraft(e.target.value);
                             s.setDraft(nextDraft);
@@ -525,13 +550,13 @@ export const QuickLogSheet: React.FC<Props> = ({
                             const clamped = parseClampedInt(s.draft, 0, MAX_SIDE_ML, 0);
                             s.setVal(clamped);
                           }}
-                          className="w-16 text-center font-mono-num text-xl font-bold bg-transparent text-[var(--foreground)]"
+                          className="w-16 min-h-[40px] text-center font-mono-num text-lg font-bold rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] focus:border-[var(--primary)]"
                         />
                         <button
                           type="button"
-                          onClick={() => s.setVal(s.val + 10)}
+                          onClick={() => s.setVal(s.val + 5)}
                           className="min-h-[40px] min-w-[40px] rounded-xl bg-[var(--surface)] border border-[var(--border)] flex items-center justify-center"
-                          aria-label="Tăng 10ml"
+                          aria-label="Tăng 5 ml"
                         >
                           <Plus className="w-4 h-4" />
                         </button>
@@ -547,47 +572,55 @@ export const QuickLogSheet: React.FC<Props> = ({
                 </div>
               ) : (
                 <>
-                  <div className="flex items-center justify-center gap-3 py-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setAmountValue(amountMl - 10)}
-                      className="min-h-[44px] min-w-[44px] rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-center hover:opacity-90 active:scale-95 transition"
-                      aria-label="Giảm 10 ml"
-                    >
-                      <Minus className="w-4 h-4" />
-                    </button>
-                    <div className="flex items-baseline gap-1 min-w-[110px] justify-center">
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        pattern="[0-9]*"
-                        value={amountDraft}
-                        onChange={(e) => {
-                          const nextDraft = sanitizeNumericDraft(e.target.value);
-                          setAmountDraft(nextDraft);
-                          if (nextDraft === '') {
-                            setAmountMl(0);
-                          } else {
-                            setAmountMl(parseClampedInt(nextDraft, 0, MAX_AMOUNT_ML, 0));
-                          }
-                        }}
-                        onBlur={() => {
-                          const clamped = parseClampedInt(amountDraft, 0, MAX_AMOUNT_ML, 0);
-                          setAmountValue(clamped);
-                        }}
-                        aria-label="Lượng sữa ml"
-                        className="w-20 text-center font-mono-num text-3xl font-semibold bg-transparent text-[var(--foreground)]"
-                      />
-                      <span className="text-sm text-[var(--muted)]">ml</span>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-center gap-3 py-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setAmountValue(amountMl - 5)}
+                        className="min-h-[46px] min-w-[54px] rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-center gap-0.5 font-mono-num text-xs font-semibold hover:opacity-90 active:scale-95 transition"
+                        aria-label="Giảm 5 ml"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                        <span>5</span>
+                      </button>
+                      <div className="flex items-baseline gap-1.5 justify-center">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          value={amountDraft}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onChange={(e) => {
+                            const nextDraft = sanitizeNumericDraft(e.target.value);
+                            setAmountDraft(nextDraft);
+                            if (nextDraft === '') {
+                              setAmountMl(0);
+                            } else {
+                              setAmountMl(parseClampedInt(nextDraft, 0, MAX_AMOUNT_ML, 0));
+                            }
+                          }}
+                          onBlur={() => {
+                            const clamped = parseClampedInt(amountDraft, 0, MAX_AMOUNT_ML, 0);
+                            setAmountValue(clamped);
+                          }}
+                          aria-label="Lượng sữa ml"
+                          className="w-24 min-h-[48px] text-center font-mono-num text-3xl font-semibold rounded-2xl border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] focus:border-[var(--primary)]"
+                        />
+                        <span className="text-sm text-[var(--muted)]">ml</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setAmountValue(amountMl + 5)}
+                        className="min-h-[46px] min-w-[54px] rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-center gap-0.5 font-mono-num text-xs font-semibold hover:opacity-90 active:scale-95 transition"
+                        aria-label="Tăng 5 ml"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>5</span>
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setAmountValue(amountMl + 10)}
-                      className="min-h-[44px] min-w-[44px] rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-center hover:opacity-90 active:scale-95 transition"
-                      aria-label="Tăng 10 ml"
-                    >
-                      <Plus className="w-4 h-4" />
-                    </button>
+                    <p className="text-center text-[11px] text-[var(--muted)]">
+                      Chạm vào ô số để gõ số lẻ bất kỳ
+                    </p>
                   </div>
                   <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
                     {presetList.map((ml) => (
@@ -762,12 +795,15 @@ export const QuickLogSheet: React.FC<Props> = ({
                 <div className="rounded-2xl border border-[var(--border)] bg-[var(--background)] p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-semibold text-[var(--foreground)]">
-                      Trừ tự động từ kho (túi cũ nhất trước)
+                      Trừ từ kho (túi đang dở / cũ nhất trước)
                     </span>
                     {selectedBagId && (
                       <button
                         type="button"
-                        onClick={() => setSelectedBagId('')}
+                        onClick={() => {
+                          setSelectedBagId('');
+                          setManualBagMode(false);
+                        }}
                         className="text-[var(--muted)] underline"
                       >
                         Không trừ kho
@@ -785,50 +821,141 @@ export const QuickLogSheet: React.FC<Props> = ({
                       ghi cữ bú bình thường.
                     </p>
                   ) : (
-                    <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                      {matchingBags.slice(0, 5).map((bag, idx) => {
+                    <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                      {matchingBags.slice(0, 6).map((bag, idx) => {
                         const expiry = getStashExpiryInfo(bag, nowMs);
                         const active = selectedBagId === bag.id;
+                        const orig = getBagOriginalMl(bag);
+                        const used = getBagUsedMl(bag);
+                        const rem = getBagRemainingMl(bag);
+                        const isOpen = isBagOpenPartial(bag);
                         return (
-                          <button
+                          <div
                             key={bag.id}
-                            type="button"
-                            onClick={() => handleSelectBag(bag)}
-                            className={`w-full min-h-[44px] px-3 py-2 rounded-xl border text-left flex items-center justify-between gap-2 text-xs transition ${
+                            className={`w-full min-h-[46px] px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs transition ${
                               active
                                 ? 'border-[var(--primary)] bg-[var(--primary-soft)]'
                                 : 'border-[var(--border)] bg-[var(--surface)]'
                             }`}
                           >
-                            <span className="truncate">
-                              {bag.volumeMl === 0 ? (
-                                <strong className="text-[var(--warning)]">Chưa ghi ml</strong>
-                              ) : (
-                                <strong className="font-mono-num text-[var(--foreground)]">
-                                  {bag.volumeMl} ml
-                                </strong>
-                              )}
-                              <span className="text-[var(--muted)]">
-                                {' '}
-                                · {formatDateTimeShortVi(bag.pumpedAt)}
-                                {idx === 0 ? ' · Cũ nhất' : ''}
-                              </span>
-                            </span>
-                            <span
-                              className={`whitespace-nowrap shrink-0 flex items-center gap-1 ${
-                                expiry.state === 'expired'
-                                  ? 'text-[var(--danger)]'
-                                  : expiry.state === 'soon'
-                                  ? 'text-[var(--warning)]'
-                                  : 'text-[var(--muted)]'
-                              }`}
+                            <button
+                              type="button"
+                              onClick={() => handleSelectBag(bag)}
+                              className="min-w-0 flex-1 text-left"
                             >
-                              {expiry.remainingText}
+                              <span className="block truncate">
+                                {isOpen ? (
+                                  orig > 0 ? (
+                                    <strong className="font-mono-num text-[var(--primary)]">
+                                      Còn {rem}/{orig} ml
+                                    </strong>
+                                  ) : (
+                                    <strong className="font-mono-num text-[var(--warning)]">
+                                      {used} + ? ml
+                                    </strong>
+                                  )
+                                ) : orig === 0 ? (
+                                  <strong className="text-[var(--warning)]">Chưa ghi ml</strong>
+                                ) : (
+                                  <strong className="font-mono-num text-[var(--foreground)]">
+                                    {rem} ml
+                                  </strong>
+                                )}
+                                <span className="text-[var(--muted)]">
+                                  {' '}
+                                  · {formatDateTimeShortVi(bag.pumpedAt)}
+                                  {isOpen ? ' · Đang dở' : idx === 0 ? ' · Cũ nhất' : ''}
+                                </span>
+                              </span>
+                              <span
+                                className={`block text-[11px] mt-0.5 ${
+                                  expiry.state === 'expired'
+                                    ? 'text-[var(--danger)]'
+                                    : expiry.state === 'soon'
+                                    ? 'text-[var(--warning)]'
+                                    : 'text-[var(--muted)]'
+                                }`}
+                              >
+                                {expiry.remainingText}
+                              </span>
+                            </button>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {orig > 0 && rem > 0 && rem !== effectiveTotalMl && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    handleSelectBag(bag);
+                                    setAmountValue(rem);
+                                    setKeepBagRemaining(false);
+                                    setManualBagMode(true);
+                                  }}
+                                  className="min-h-[30px] px-2 rounded-lg border border-[var(--border)] bg-[var(--background)] font-mono-num text-[11px] font-semibold text-[var(--foreground)] hover:opacity-85 whitespace-nowrap"
+                                >
+                                  Lấy {rem}
+                                </button>
+                              )}
                               {active && <Check className="w-3.5 h-3.5 text-[var(--primary)]" />}
-                            </span>
-                          </button>
+                            </div>
+                          </div>
                         );
                       })}
+                    </div>
+                  )}
+
+                  {selectedBag && !conflictWarning && (
+                    <div className="pt-2.5 border-t border-[var(--border)] space-y-2">
+                      <span className="block text-xs font-medium text-[var(--foreground)]">
+                        Sau cữ này, túi sữa:
+                      </span>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setManualBagMode(true);
+                            setKeepBagRemaining(true);
+                          }}
+                          className={`min-h-[38px] px-2 rounded-xl text-xs font-semibold border transition ${
+                            keepBagRemaining
+                              ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
+                              : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]'
+                          }`}
+                        >
+                          Còn dư, cất tiếp
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setManualBagMode(true);
+                            setKeepBagRemaining(false);
+                          }}
+                          className={`min-h-[38px] px-2 rounded-xl text-xs font-semibold border transition ${
+                            !keepBagRemaining
+                              ? 'border-[var(--foreground)] bg-[var(--surface-subtle)] text-[var(--foreground)]'
+                              : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]'
+                          }`}
+                        >
+                          Đã dùng hết
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-[var(--muted)] leading-snug">
+                        {(() => {
+                          const orig = getBagOriginalMl(selectedBag);
+                          const used = getBagUsedMl(selectedBag);
+                          const nextUsed = used + Math.max(0, effectiveTotalMl);
+                          if (!keepBagRemaining) {
+                            return orig > 0
+                              ? `Sẽ đóng túi sang Đã dùng (tổng đã lấy: ${nextUsed}/${orig} ml).`
+                              : `Sẽ đóng túi sang Đã dùng (tổng đã lấy: ${nextUsed} ml).`;
+                          }
+                          if (orig > 0) {
+                            const nextRem = Math.max(0, orig - nextUsed);
+                            return nextRem === 0
+                              ? `Bú đủ ${orig} ml — app sẽ tự đóng túi sang Đã dùng.`
+                              : `Sẽ giữ lại ${nextRem} ml trong kho (đã lấy ${nextUsed}/${orig} ml).`;
+                          }
+                          return `Sẽ giữ lại dạng ${nextUsed} + ? ml. Chỉ cất tiếp phần sữa chưa rót cho bé bú trực tiếp từ bình.`;
+                        })()}
+                      </p>
                     </div>
                   )}
                 </div>

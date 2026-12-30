@@ -48,7 +48,11 @@ export interface CareLog {
 
 export interface StashBag {
   id: string;
-  volumeMl: number;
+  volumeMl: number; // Remaining ml when known total, 0 when unknown total / used
+  originalVolumeMl?: number; // Initial pumped ml (0 if unknown / unmeasured)
+  usedMl?: number; // Cumulative ml already taken across feeds
+  usedCount?: number; // Number of feed draws taken from this bag
+  usedAt?: number; // Epoch ms when marked used (0 if available)
   storage: StashStorage;
   pumpedAt: number; // Real epoch ms
   thawedAt: number; // 0 if not thawed

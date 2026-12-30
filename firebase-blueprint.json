@@ -154,7 +154,23 @@
       "properties": {
         "volumeMl": {
           "type": "integer",
-          "description": "Dung tích túi sữa (ml, 0-1000; 0 nghĩa là chưa đo lượng, điền bổ sung khi dùng)."
+          "description": "Dung tích túi sữa ban đầu (ml, 0-1000; 0 nghĩa là chưa đo lượng, điền bổ sung khi dùng)."
+        },
+        "originalVolumeMl": {
+          "type": "integer",
+          "description": "Tùy chọn: tổng dung tích ban đầu của túi khi có theo dõi dùng dở (ml, 0-1000)."
+        },
+        "usedMl": {
+          "type": "integer",
+          "description": "Tùy chọn: tổng lượng sữa đã lấy từ túi qua các lần bú (ml, 0-2000)."
+        },
+        "usedCount": {
+          "type": "integer",
+          "description": "Tùy chọn: số lần đã lấy sữa từ túi (0-50)."
+        },
+        "usedAt": {
+          "type": "integer",
+          "description": "Tùy chọn: mốc thời gian đóng túi (epoch milliseconds, 0 nếu chưa đóng)."
         },
         "storage": {
           "type": "string",

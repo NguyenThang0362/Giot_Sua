@@ -32,6 +32,7 @@ import {
   deleteStashBag,
   markStashBagUsed,
   restoreCareLogAtomic,
+  restoreStashBag,
   saveMonthlyOverride,
   subscribeFamily,
   subscribeLogs,
@@ -324,7 +325,7 @@ function GiotSuaApp() {
         setSyncError(null);
       },
       () => setSyncError('Không thể cập nhật kho sữa lúc này. Bạn có thể thử lại.'),
-      200
+      500
     );
 
     return () => {
@@ -403,11 +404,16 @@ function GiotSuaApp() {
     caregiver: string;
     note: string;
     consumeStashBagId?: string;
+    consumeBagSnapshot?: StashBag | null;
+    keepBagRemaining?: boolean;
     updateStashVolumeMl?: number;
     saveToStashStorage?: StashStorage | null;
   }) => {
     if (!familyId) return;
     const result = await createCareLogAtomic(familyId, payload);
+    const offlineSuffix = result.usedOfflineFallback
+      ? ' · Đang ngoại tuyến, sẽ đồng bộ sau'
+      : '';
     if (payload.type === 'pump') {
       const stashMsg = result.createdBagId
         ? payload.saveToStashStorage === 'frozen'
@@ -419,8 +425,16 @@ function GiotSuaApp() {
     } else if (payload.type === 'feed_direct') {
       showToast(`Đã lưu ti mẹ trực tiếp ${payload.durationMin} phút`, { tone: 'success' });
     } else {
-      const bagMsg = result.consumedBagId ? ' · Đã trừ 1 túi kho' : '';
-      showToast(`Đã lưu bé bú ${payload.amountMl} ml${bagMsg}`, { tone: 'success' });
+      const bagMsg = result.consumedBagId
+        ? result.bagClosed
+          ? ' · Đã đóng túi kho'
+          : result.remainingMl > 0
+          ? ` · Túi còn ${result.remainingMl} ml`
+          : ` · Túi giữ ${result.bagUsedMl} + ? ml`
+        : '';
+      showToast(`Đã lưu bé bú ${payload.amountMl} ml${bagMsg}${offlineSuffix}`, {
+        tone: result.usedOfflineFallback ? 'warning' : 'success',
+      });
     }
   };
 
@@ -445,12 +459,13 @@ function GiotSuaApp() {
 
   const handleDeleteLog = async (log: CareLog) => {
     if (!familyId) return;
-    const linkedBag = log.stashBagId
-      ? stash.find((b) => b.id === log.stashBagId) || null
-      : null;
-    const { restoredBag, removedBag } = await deleteCareLogAtomic(familyId, log, stash);
+    const { restoredBag, removedBag, previousBagSnapshot } = await deleteCareLogAtomic(
+      familyId,
+      log,
+      stash
+    );
     const extra = restoredBag
-      ? ' · Đã trả túi về kho'
+      ? ' · Đã hoàn trả vào kho'
       : removedBag
       ? ' · Đã gỡ túi chưa dùng'
       : '';
@@ -461,7 +476,7 @@ function GiotSuaApp() {
         void restoreCareLogAtomic(
           familyId,
           log,
-          restoredBag || removedBag ? linkedBag : null
+          restoredBag || removedBag ? previousBagSnapshot : null
         );
       },
     });
@@ -482,13 +497,33 @@ function GiotSuaApp() {
     );
   };
 
-  const handleUpdateBagVolume = async (bag: StashBag, volumeMl: number) => {
+  const handleUpdateBagVolume = async (
+    bag: StashBag,
+    volumeMl: number,
+    mode: 'total' | 'remaining' = 'total'
+  ) => {
     if (!familyId) return;
-    await updateStashBagVolume(familyId, bag.id, volumeMl);
+    await updateStashBagVolume(familyId, bag.id, volumeMl, { mode, bag });
     showToast(
-      volumeMl === 0 ? 'Đã đặt lại túi thành chưa ghi ml' : `Đã bổ sung ${volumeMl} ml cho túi sữa`,
+      volumeMl === 0
+        ? 'Đã đặt lại túi thành chưa ghi ml'
+        : mode === 'remaining'
+        ? `Đã cập nhật còn lại ${volumeMl} ml`
+        : `Đã cập nhật tổng ${volumeMl} ml cho túi sữa`,
       { tone: 'success' }
     );
+  };
+
+  const handleRestoreBag = async (bag: StashBag) => {
+    if (!familyId) return;
+    const outcome = await restoreStashBag(familyId, bag);
+    if (outcome === 'full') {
+      showToast('Đã khôi phục nguyên túi về kho', { tone: 'success' });
+    } else if (outcome === 'open_remaining') {
+      showToast('Đã mở lại túi với phần sữa còn dư', { tone: 'success' });
+    } else {
+      showToast('Đã mở lại dạng đang dở (+ ?) — không xóa cữ bú cũ', { tone: 'success' });
+    }
   };
 
   const handleThawBag = async (bag: StashBag) => {
@@ -738,6 +773,7 @@ function GiotSuaApp() {
             onUpdateBagVolume={handleUpdateBagVolume}
             onThawBag={handleThawBag}
             onUseBag={handleUseBag}
+            onRestoreBag={handleRestoreBag}
             onDeleteBag={handleDeleteBag}
           />
         )}

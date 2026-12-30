@@ -8,6 +8,9 @@ import {
   Check,
   X,
   Pencil,
+  ChevronDown,
+  ChevronRight,
+  RotateCcw,
 } from 'lucide-react';
 import { MAX_STASH_ML, MAX_STASH_NOTE_LEN } from '../lib/constants';
 import { parseClampedInt, sanitizeNumericDraft } from '../lib/numberInput';
@@ -19,6 +22,16 @@ import {
   formatTimeInputValue,
   getStashExpiryInfo,
 } from '../lib/time';
+import {
+  getBagClosedAtMs,
+  getBagOriginalMl,
+  getBagRemainingMl,
+  getBagTotalUsedForDisplay,
+  getBagUsedCount,
+  getBagUsedMl,
+  isBagOpenPartial,
+  sortAvailableBagsFifo,
+} from '../lib/stash';
 import type { StashBag, StashStorage } from '../lib/types';
 
 interface Props {
@@ -33,9 +46,14 @@ interface Props {
     pumpedAt: number;
     note: string;
   }) => Promise<void>;
-  onUpdateBagVolume: (bag: StashBag, volumeMl: number) => Promise<void>;
+  onUpdateBagVolume: (
+    bag: StashBag,
+    volumeMl: number,
+    mode?: 'total' | 'remaining'
+  ) => Promise<void>;
   onThawBag: (bag: StashBag) => Promise<void>;
   onUseBag: (bag: StashBag, alsoLogFeed: boolean, volumeMl?: number) => Promise<void>;
+  onRestoreBag: (bag: StashBag) => Promise<void>;
   onDeleteBag: (bag: StashBag) => Promise<void>;
 }
 
@@ -48,6 +66,7 @@ export const StashView: React.FC<Props> = ({
   onUpdateBagVolume,
   onThawBag,
   onUseBag,
+  onRestoreBag,
   onDeleteBag,
 }) => {
   const [showAdd, setShowAdd] = useState(false);
@@ -66,8 +85,10 @@ export const StashView: React.FC<Props> = ({
   const [useVolumeDraft, setUseVolumeDraft] = useState('');
   const [useVolumeError, setUseVolumeError] = useState('');
   const [editVolumeBag, setEditVolumeBag] = useState<StashBag | null>(null);
+  const [editVolumeMode, setEditVolumeMode] = useState<'remaining' | 'total'>('remaining');
   const [editVolumeDraft, setEditVolumeDraft] = useState('');
   const [editVolumeError, setEditVolumeError] = useState('');
+  const [showRecentUsed, setShowRecentUsed] = useState(false);
 
   useEffect(() => {
     return () => {
@@ -81,24 +102,42 @@ export const StashView: React.FC<Props> = ({
 
   const chilledBags = useMemo(
     () =>
-      stash
-        .filter((b) => b.status === 'available' && b.storage === 'chilled')
-        .sort((a, b) => a.pumpedAt - b.pumpedAt),
+      sortAvailableBagsFifo(
+        stash.filter((b) => b.status === 'available' && b.storage === 'chilled')
+      ),
     [stash]
   );
 
   const frozenBags = useMemo(
     () =>
-      stash
-        .filter((b) => b.status === 'available' && b.storage === 'frozen')
-        .sort((a, b) => a.pumpedAt - b.pumpedAt),
+      sortAvailableBagsFifo(
+        stash.filter((b) => b.status === 'available' && b.storage === 'frozen')
+      ),
     [stash]
   );
 
-  const chilledTotal = chilledBags.reduce((s, b) => s + b.volumeMl, 0);
-  const frozenTotal = frozenBags.reduce((s, b) => s + b.volumeMl, 0);
-  const chilledUnmeasured = chilledBags.filter((b) => b.volumeMl === 0).length;
-  const frozenUnmeasured = frozenBags.filter((b) => b.volumeMl === 0).length;
+  const recentUsedBags = useMemo(() => {
+    const cutoff = nowMs - 7 * 24 * 60 * 60 * 1000;
+    return stash
+      .filter((b) => b.status === 'used' && getBagClosedAtMs(b) >= cutoff)
+      .sort((a, b) => getBagClosedAtMs(b) - getBagClosedAtMs(a))
+      .slice(0, 20);
+  }, [stash, nowMs]);
+
+  const chilledTotal = chilledBags.reduce((s, b) => s + getBagRemainingMl(b), 0);
+  const frozenTotal = frozenBags.reduce((s, b) => s + getBagRemainingMl(b), 0);
+  const chilledOpenUnknown = chilledBags.filter(
+    (b) => isBagOpenPartial(b) && getBagOriginalMl(b) === 0
+  ).length;
+  const frozenOpenUnknown = frozenBags.filter(
+    (b) => isBagOpenPartial(b) && getBagOriginalMl(b) === 0
+  ).length;
+  const chilledUnmeasured = chilledBags.filter(
+    (b) => !isBagOpenPartial(b) && getBagOriginalMl(b) === 0
+  ).length;
+  const frozenUnmeasured = frozenBags.filter(
+    (b) => !isBagOpenPartial(b) && getBagOriginalMl(b) === 0
+  ).length;
   const displayed = filter === 'chilled' ? chilledBags : frozenBags;
 
   const handleOpenAdd = () => {
@@ -200,6 +239,11 @@ export const StashView: React.FC<Props> = ({
           </p>
           <p className="text-[11px] text-[var(--muted)] mt-0.5">
             {chilledBags.length} túi · tối đa 4 ngày
+            {chilledOpenUnknown > 0 && (
+              <span className="block text-[var(--warning)] font-medium mt-0.5">
+                {chilledOpenUnknown} túi đang dở (+ ?)
+              </span>
+            )}
             {chilledUnmeasured > 0 && (
               <span className="block text-[var(--warning)] font-medium mt-0.5">
                 {chilledUnmeasured} túi chưa ghi ml
@@ -227,6 +271,11 @@ export const StashView: React.FC<Props> = ({
           </p>
           <p className="text-[11px] text-[var(--muted)] mt-0.5">
             {frozenBags.length} túi · tối đa 6 tháng
+            {frozenOpenUnknown > 0 && (
+              <span className="block text-[var(--warning)] font-medium mt-0.5">
+                {frozenOpenUnknown} túi đang dở (+ ?)
+              </span>
+            )}
             {frozenUnmeasured > 0 && (
               <span className="block text-[var(--warning)] font-medium mt-0.5">
                 {frozenUnmeasured} túi chưa ghi ml
@@ -285,6 +334,7 @@ export const StashView: React.FC<Props> = ({
                   inputMode="numeric"
                   pattern="[0-9]*"
                   value={newVolumeDraft}
+                  onFocus={(e) => e.currentTarget.select()}
                   onChange={(e) => {
                     setNewVolumeDraft(sanitizeNumericDraft(e.target.value));
                     if (newVolumeError) setNewVolumeError('');
@@ -366,6 +416,10 @@ export const StashView: React.FC<Props> = ({
             {displayed.map((bag, idx) => {
               const expiry = getStashExpiryInfo(bag, nowMs);
               const confirmDel = confirmDeleteId === bag.id;
+              const orig = getBagOriginalMl(bag);
+              const used = getBagUsedMl(bag);
+              const rem = getBagRemainingMl(bag);
+              const isOpen = isBagOpenPartial(bag);
               return (
                 <li
                   key={bag.id}
@@ -373,19 +427,35 @@ export const StashView: React.FC<Props> = ({
                 >
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                      {bag.volumeMl === 0 ? (
+                      {isOpen ? (
+                        orig > 0 ? (
+                          <span className="font-mono-num text-lg font-semibold text-[var(--foreground)]">
+                            {rem} ml <span className="text-xs font-normal text-[var(--muted)]">còn lại</span>
+                          </span>
+                        ) : (
+                          <span className="font-mono-num text-lg font-semibold text-[var(--warning)]">
+                            {used} + ? ml
+                          </span>
+                        )
+                      ) : orig === 0 ? (
                         <span className="text-sm font-semibold text-[var(--warning)]">
                           Chưa ghi ml
                         </span>
                       ) : (
                         <span className="font-mono-num text-lg font-semibold text-[var(--foreground)]">
-                          {bag.volumeMl} ml
+                          {rem} ml
                         </span>
                       )}
-                      {idx === 0 && (
+                      {isOpen ? (
                         <span className="text-xs font-semibold text-[var(--primary)]">
-                          Dùng trước
+                          Đang dở
                         </span>
+                      ) : (
+                        idx === 0 && (
+                          <span className="text-xs font-semibold text-[var(--primary)]">
+                            Dùng trước
+                          </span>
+                        )
                       )}
                       <span
                         className={`text-xs font-medium ${
@@ -400,6 +470,12 @@ export const StashView: React.FC<Props> = ({
                       </span>
                     </div>
                     <p className="text-xs text-[var(--muted)] mt-0.5">
+                      {isOpen && orig > 0 && (
+                        <span>Đã lấy {used} / {orig} ml · </span>
+                      )}
+                      {isOpen && orig === 0 && (
+                        <span className="text-[var(--warning)]">Chưa rõ tổng · </span>
+                      )}
                       Vắt lúc{' '}
                       <span className="font-mono-num">{formatDateTimeShortVi(bag.pumpedAt)}</span>
                       {bag.thawedAt > 0 && (
@@ -412,25 +488,37 @@ export const StashView: React.FC<Props> = ({
                         </span>
                       )}
                       {bag.note ? <span> · {bag.note}</span> : null}
-                      {bag.volumeMl === 0 && (
+                      {!isOpen && orig === 0 && (
                         <span className="text-[var(--warning)]"> · Nhắc điền khi dùng</span>
                       )}
                     </p>
+                    {isOpen && (
+                      <p className="text-[11px] text-[var(--muted)]/90 mt-0.5">
+                        Chỉ cất tiếp phần sữa chưa rót cho bé bú trực tiếp từ bình.
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {bag.volumeMl === 0 && (
+                    {(orig === 0 || isOpen) && (
                       <button
                         type="button"
                         onClick={() => {
                           setEditVolumeBag(bag);
-                          setEditVolumeDraft('');
+                          setEditVolumeMode(isOpen ? 'remaining' : 'total');
+                          setEditVolumeDraft(
+                            isOpen ? (orig > 0 ? String(rem) : '') : ''
+                          );
                           setEditVolumeError('');
                         }}
-                        className="min-h-[40px] px-3 rounded-xl border border-[var(--warning)]/40 bg-[var(--warning-soft)] text-[var(--warning)] text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 whitespace-nowrap"
+                        className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 whitespace-nowrap ${
+                          orig === 0
+                            ? 'border-[var(--warning)]/40 bg-[var(--warning-soft)] text-[var(--warning)]'
+                            : 'border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]'
+                        }`}
                       >
                         <Pencil className="w-3.5 h-3.5" />
-                        <span>Ghi ml</span>
+                        <span>{isOpen ? (orig === 0 ? 'Điền ml' : 'Sửa ml') : 'Ghi ml'}</span>
                       </button>
                     )}
                     {bag.storage === 'frozen' && (
@@ -454,7 +542,7 @@ export const StashView: React.FC<Props> = ({
                       type="button"
                       onClick={() => {
                         setUseDialogBag(bag);
-                        setUseVolumeDraft(bag.volumeMl > 0 ? String(bag.volumeMl) : '');
+                        setUseVolumeDraft(orig > 0 && rem > 0 ? String(rem) : '');
                         setUseVolumeError('');
                       }}
                       className="min-h-[40px] px-3 rounded-xl bg-[var(--primary-soft)] text-[var(--primary)] text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 whitespace-nowrap"
@@ -501,193 +589,358 @@ export const StashView: React.FC<Props> = ({
         )}
       </section>
 
-      {/* Quick Edit Volume Modal */}
-      {editVolumeBag && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs p-4 animate-fade-fast"
-          onClick={() => setEditVolumeBag(null)}
-        >
-          <form
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const parsed = parseInt(editVolumeDraft.trim(), 10);
-              if (
-                !editVolumeDraft.trim() ||
-                Number.isNaN(parsed) ||
-                parsed < 1 ||
-                parsed > MAX_STASH_ML
-              ) {
-                setEditVolumeError(`Nhập số ml từ 1 đến ${MAX_STASH_ML}.`);
-                return;
-              }
-              const target = editVolumeBag;
-              setModalSaving(true);
-              setEditVolumeError('');
-              try {
-                await onUpdateBagVolume(target, parsed);
-                setEditVolumeBag(null);
-              } catch {
-                setEditVolumeError('Không thể cập nhật lượng sữa. Vui lòng thử lại.');
-              } finally {
-                setModalSaving(false);
-              }
-            }}
-            className="w-full max-w-sm rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4 animate-sheet-up"
+      {/* Collapsible Recent Used Bags (7 days, max 20) */}
+      {recentUsedBags.length > 0 && (
+        <section className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowRecentUsed((v) => !v)}
+            className="w-full px-5 py-3.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--surface-subtle)]/60 transition"
           >
-            <h3 className="font-display text-lg font-bold">Bổ sung lượng sữa</h3>
-            <p className="text-xs text-[var(--muted)]">
-              Túi vắt lúc{' '}
-              <span className="font-mono-num">
-                {formatDateTimeShortVi(editVolumeBag.pumpedAt)}
+            <span className="text-xs sm:text-sm font-semibold text-[var(--foreground)]">
+              Túi đã dùng gần đây{' '}
+              <span className="font-normal text-[var(--muted)]">
+                ({recentUsedBags.length} túi · 7 ngày)
               </span>
-            </p>
-            <label className="block space-y-1">
-              <span className="text-xs text-[var(--muted)]">Số ml thực tế</span>
-              <input
-                type="text"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                autoFocus
-                value={editVolumeDraft}
-                onChange={(e) => {
-                  setEditVolumeDraft(sanitizeNumericDraft(e.target.value));
-                  if (editVolumeError) setEditVolumeError('');
-                }}
-                placeholder="Ví dụ: 120"
-                className="w-full min-h-[48px] px-4 rounded-xl border border-[var(--border)] bg-[var(--background)] font-mono-num text-base"
-              />
-            </label>
-            {editVolumeError && (
-              <p className="text-xs text-[var(--danger)]">{editVolumeError}</p>
+            </span>
+            {showRecentUsed ? (
+              <ChevronDown className="w-4 h-4 text-[var(--muted)] shrink-0" />
+            ) : (
+              <ChevronRight className="w-4 h-4 text-[var(--muted)] shrink-0" />
             )}
-            <div className="space-y-2">
-              <button
-                type="submit"
-                disabled={modalSaving}
-                className="w-full min-h-[48px] rounded-2xl bg-[var(--primary)] text-[#FFF9F2] text-sm font-semibold disabled:opacity-60"
-              >
-                {modalSaving ? 'Đang lưu...' : 'Lưu lượng ml'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setEditVolumeBag(null)}
-                className="w-full min-h-[40px] text-sm text-[var(--muted)]"
-              >
-                Hủy
-              </button>
-            </div>
-          </form>
-        </div>
+          </button>
+          {showRecentUsed && (
+            <ul className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
+              {recentUsedBags.map((bag) => {
+                const totalMl = getBagTotalUsedForDisplay(bag);
+                const draws = getBagUsedCount(bag);
+                const closedAt = getBagClosedAtMs(bag);
+                return (
+                  <li
+                    key={bag.id}
+                    className="px-5 py-3 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium text-[var(--foreground)]">
+                        <span className="font-mono-num font-semibold">
+                          {totalMl > 0 ? `${totalMl} ml` : 'Chưa ghi ml'}
+                        </span>
+                        <span className="text-[var(--muted)]">
+                          {' '}
+                          · {bag.storage === 'frozen' ? 'Ngăn đông' : 'Ngăn mát'}
+                          {draws >= 2 ? ` · ${draws} lần lấy` : ''}
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-[var(--muted)] mt-0.5">
+                        Dùng lúc{' '}
+                        <span className="font-mono-num">{formatDateTimeShortVi(closedAt)}</span>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setActionError('');
+                        try {
+                          await onRestoreBag(bag);
+                        } catch {
+                          setActionError('Không thể khôi phục túi sữa. Vui lòng thử lại.');
+                        }
+                      }}
+                      className="min-h-[36px] px-3 rounded-xl border border-[var(--border)] bg-[var(--background)] text-[var(--primary)] font-semibold flex items-center gap-1.5 hover:bg-[var(--primary-soft)] whitespace-nowrap shrink-0"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Khôi phục</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
       )}
 
-      {/* Mark Bag Used Choice Modal */}
-      {useDialogBag && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs p-4 animate-fade-fast"
-          onClick={() => setUseDialogBag(null)}
-        >
+      {/* Quick Edit Volume Modal (supports dual Remaining / Total for open partial bags) */}
+      {editVolumeBag && (() => {
+        const used = getBagUsedMl(editVolumeBag);
+        const parsedDraft = parseInt(editVolumeDraft.trim(), 10);
+        const hasValidNum = !Number.isNaN(parsedDraft) && parsedDraft >= 1;
+        return (
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4 animate-sheet-up"
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs p-4 animate-fade-fast"
+            onClick={() => setEditVolumeBag(null)}
           >
-            <h3 className="font-display text-lg font-bold">
-              {useDialogBag.volumeMl === 0
-                ? 'Dùng túi chưa ghi ml'
-                : `Dùng túi ${useDialogBag.volumeMl} ml`}
-            </h3>
-            {useDialogBag.volumeMl === 0 ? (
-              <div className="space-y-2">
-                <p className="text-xs text-[var(--warning)] leading-relaxed">
-                  Túi này chưa ghi ml lúc cất — nhập lượng sữa thực tế vừa đổ ra bình để tính đúng
-                  tổng ml cho bé:
+            <form
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!editVolumeDraft.trim() || Number.isNaN(parsedDraft)) {
+                  setEditVolumeError('Vui lòng nhập số ml hợp lệ.');
+                  return;
+                }
+                if (used > 0) {
+                  if (editVolumeMode === 'remaining') {
+                    if (parsedDraft < 1 || parsedDraft > MAX_STASH_ML) {
+                      setEditVolumeError(`Nhập số ml còn lại từ 1 đến ${MAX_STASH_ML}.`);
+                      return;
+                    }
+                    if (used + parsedDraft > MAX_STASH_ML) {
+                      setEditVolumeError(`Tổng (${used} + ${parsedDraft}) vượt quá ${MAX_STASH_ML} ml/túi.`);
+                      return;
+                    }
+                  } else {
+                    if (parsedDraft < used || parsedDraft > MAX_STASH_ML) {
+                      setEditVolumeError(`Tổng ban đầu phải từ ${used} đến ${MAX_STASH_ML} ml.`);
+                      return;
+                    }
+                  }
+                } else if (parsedDraft < 1 || parsedDraft > MAX_STASH_ML) {
+                  setEditVolumeError(`Nhập số ml từ 1 đến ${MAX_STASH_ML}.`);
+                  return;
+                }
+                const target = editVolumeBag;
+                setModalSaving(true);
+                setEditVolumeError('');
+                try {
+                  await onUpdateBagVolume(target, parsedDraft, used > 0 ? editVolumeMode : 'total');
+                  setEditVolumeBag(null);
+                } catch {
+                  setEditVolumeError('Không thể cập nhật lượng sữa. Vui lòng thử lại.');
+                } finally {
+                  setModalSaving(false);
+                }
+              }}
+              className="w-full max-w-sm rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4 animate-sheet-up"
+            >
+              <div>
+                <h3 className="font-display text-lg font-bold">
+                  {used > 0 ? 'Cập nhật dung tích túi' : 'Bổ sung lượng sữa'}
+                </h3>
+                <p className="text-xs text-[var(--muted)] mt-0.5">
+                  Túi vắt lúc{' '}
+                  <span className="font-mono-num">
+                    {formatDateTimeShortVi(editVolumeBag.pumpedAt)}
+                  </span>
+                  {used > 0 && (
+                    <span> · đã lấy <strong className="font-mono-num">{used} ml</strong></span>
+                  )}
                 </p>
+              </div>
+
+              {used > 0 && (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditVolumeMode('remaining');
+                      setEditVolumeError('');
+                    }}
+                    className={`min-h-[38px] rounded-xl text-xs font-semibold border transition ${
+                      editVolumeMode === 'remaining'
+                        ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
+                        : 'border-[var(--border)] bg-[var(--background)] text-[var(--muted)]'
+                    }`}
+                  >
+                    Còn lại trong túi
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditVolumeMode('total');
+                      setEditVolumeError('');
+                    }}
+                    className={`min-h-[38px] rounded-xl text-xs font-semibold border transition ${
+                      editVolumeMode === 'total'
+                        ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
+                        : 'border-[var(--border)] bg-[var(--background)] text-[var(--muted)]'
+                    }`}
+                  >
+                    Tổng ban đầu
+                  </button>
+                </div>
+              )}
+
+              <label className="block space-y-1">
+                <span className="text-xs text-[var(--muted)]">
+                  {used > 0
+                    ? editVolumeMode === 'remaining'
+                      ? 'Số ml còn lại trong túi'
+                      : 'Tổng ml ban đầu lúc vắt'
+                    : 'Số ml thực tế'}
+                </span>
                 <input
                   type="text"
                   inputMode="numeric"
                   pattern="[0-9]*"
                   autoFocus
-                  value={useVolumeDraft}
+                  value={editVolumeDraft}
                   onChange={(e) => {
-                    setUseVolumeDraft(sanitizeNumericDraft(e.target.value));
-                    if (useVolumeError) setUseVolumeError('');
+                    setEditVolumeDraft(sanitizeNumericDraft(e.target.value));
+                    if (editVolumeError) setEditVolumeError('');
                   }}
-                  placeholder="Nhập số ml (ví dụ: 120)"
-                  className="w-full min-h-[46px] px-3.5 rounded-xl border border-[var(--border)] bg-[var(--background)] font-mono-num text-sm"
+                  placeholder={used > 0 && editVolumeMode === 'remaining' ? 'Ví dụ: 50' : 'Ví dụ: 130'}
+                  className="w-full min-h-[48px] px-4 rounded-xl border border-[var(--border)] bg-[var(--background)] font-mono-num text-base"
                 />
-                {useVolumeError && (
-                  <p className="text-xs text-[var(--danger)]">{useVolumeError}</p>
-                )}
+              </label>
+
+              {used > 0 && hasValidNum && !editVolumeError && (
+                <p className="text-xs text-[var(--muted)]">
+                  {editVolumeMode === 'remaining' ? (
+                    <>
+                      Tự hiểu tổng ban đầu:{' '}
+                      <strong className="font-mono-num text-[var(--foreground)]">
+                        {used} + {parsedDraft} = {used + parsedDraft} ml
+                      </strong>
+                    </>
+                  ) : parsedDraft >= used ? (
+                    <>
+                      Còn lại trong kho:{' '}
+                      <strong className="font-mono-num text-[var(--foreground)]">
+                        {parsedDraft - used} ml
+                      </strong>
+                    </>
+                  ) : null}
+                </p>
+              )}
+
+              {editVolumeError && (
+                <p className="text-xs text-[var(--danger)]">{editVolumeError}</p>
+              )}
+              <div className="space-y-2">
+                <button
+                  type="submit"
+                  disabled={modalSaving}
+                  className="w-full min-h-[48px] rounded-2xl bg-[var(--primary)] text-[#FFF9F2] text-sm font-semibold disabled:opacity-60"
+                >
+                  {modalSaving ? 'Đang lưu...' : 'Lưu cập nhật'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditVolumeBag(null)}
+                  className="w-full min-h-[40px] text-sm text-[var(--muted)]"
+                >
+                  Hủy
+                </button>
               </div>
-            ) : (
-              <p className="text-sm text-[var(--muted)] leading-relaxed">
-                Bạn có muốn ghi luôn thành một cữ bé bú bình lúc này không?
-              </p>
-            )}
-            <div className="space-y-2">
-              <button
-                type="button"
-                disabled={modalSaving}
-                onClick={async () => {
-                  const target = useDialogBag;
-                  const finalMl =
-                    target.volumeMl > 0
-                      ? target.volumeMl
+            </form>
+          </div>
+        );
+      })()}
+
+      {/* Mark Bag Used Choice Modal */}
+      {useDialogBag && (() => {
+        const orig = getBagOriginalMl(useDialogBag);
+        const rem = getBagRemainingMl(useDialogBag);
+        const isOpen = isBagOpenPartial(useDialogBag);
+        const used = getBagUsedMl(useDialogBag);
+        const needsInput = orig === 0 || rem === 0;
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs p-4 animate-fade-fast"
+            onClick={() => setUseDialogBag(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4 animate-sheet-up"
+            >
+              <h3 className="font-display text-lg font-bold">
+                {isOpen && orig === 0
+                  ? `Đóng túi đang dở (${used} + ? ml)`
+                  : orig === 0
+                  ? 'Dùng túi chưa ghi ml'
+                  : `Dùng túi ${rem} ml${isOpen ? ' còn lại' : ''}`}
+              </h3>
+              {needsInput ? (
+                <div className="space-y-2">
+                  <p className="text-xs text-[var(--warning)] leading-relaxed">
+                    {isOpen
+                      ? 'Nhập số ml bé bú ở lần cuối này để cộng dồn đúng tổng và đóng túi:'
+                      : 'Túi này chưa ghi ml lúc cất — nhập lượng sữa thực tế vừa đổ ra bình để tính đúng tổng ml cho bé:'}
+                  </p>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    autoFocus
+                    value={useVolumeDraft}
+                    onChange={(e) => {
+                      setUseVolumeDraft(sanitizeNumericDraft(e.target.value));
+                      if (useVolumeError) setUseVolumeError('');
+                    }}
+                    placeholder={isOpen ? 'Ví dụ: 60' : 'Nhập số ml (ví dụ: 120)'}
+                    className="w-full min-h-[46px] px-3.5 rounded-xl border border-[var(--border)] bg-[var(--background)] font-mono-num text-sm"
+                  />
+                  {useVolumeError && (
+                    <p className="text-xs text-[var(--danger)]">{useVolumeError}</p>
+                  )}
+                </div>
+              ) : (
+                <p className="text-sm text-[var(--muted)] leading-relaxed">
+                  Bạn có muốn ghi luôn thành một cữ bé bú bình ({rem} ml) lúc này không?
+                </p>
+              )}
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={modalSaving}
+                  onClick={async () => {
+                    const target = useDialogBag;
+                    const finalMl = !needsInput
+                      ? rem
                       : parseClampedInt(useVolumeDraft, 0, MAX_STASH_ML, 0);
-                  if (finalMl <= 0) {
-                    setUseVolumeError('Nhập số ml bé bú để ghi cữ (lớn hơn 0 ml).');
-                    return;
-                  }
-                  setModalSaving(true);
-                  setUseVolumeError('');
-                  try {
-                    await onUseBag(target, true, finalMl);
-                    setUseDialogBag(null);
-                  } catch {
-                    setUseVolumeError('Không thể cập nhật túi sữa. Vui lòng thử lại.');
-                  } finally {
-                    setModalSaving(false);
-                  }
-                }}
-                className="w-full min-h-[48px] rounded-2xl bg-[var(--primary)] text-[#FFF9F2] text-sm font-semibold disabled:opacity-60"
-              >
-                {modalSaving ? 'Đang lưu...' : 'Trừ kho & ghi cữ bé bú'}
-              </button>
-              <button
-                type="button"
-                disabled={modalSaving}
-                onClick={async () => {
-                  const target = useDialogBag;
-                  const finalMl =
-                    target.volumeMl > 0
-                      ? target.volumeMl
+                    if (finalMl <= 0) {
+                      setUseVolumeError('Nhập số ml bé bú để ghi cữ (lớn hơn 0 ml).');
+                      return;
+                    }
+                    setModalSaving(true);
+                    setUseVolumeError('');
+                    try {
+                      await onUseBag(target, true, finalMl);
+                      setUseDialogBag(null);
+                    } catch {
+                      setUseVolumeError('Không thể cập nhật túi sữa. Vui lòng thử lại.');
+                    } finally {
+                      setModalSaving(false);
+                    }
+                  }}
+                  className="w-full min-h-[48px] rounded-2xl bg-[var(--primary)] text-[#FFF9F2] text-sm font-semibold disabled:opacity-60"
+                >
+                  {modalSaving ? 'Đang lưu...' : 'Trừ kho & ghi cữ bé bú'}
+                </button>
+                <button
+                  type="button"
+                  disabled={modalSaving}
+                  onClick={async () => {
+                    const target = useDialogBag;
+                    const finalMl = !needsInput
+                      ? rem
                       : parseClampedInt(useVolumeDraft, 0, MAX_STASH_ML, 0);
-                  setModalSaving(true);
-                  setUseVolumeError('');
-                  try {
-                    await onUseBag(target, false, finalMl);
-                    setUseDialogBag(null);
-                  } catch {
-                    setUseVolumeError('Không thể cập nhật túi sữa. Vui lòng thử lại.');
-                  } finally {
-                    setModalSaving(false);
-                  }
-                }}
-                className="w-full min-h-[48px] rounded-2xl border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--foreground)] text-sm font-semibold disabled:opacity-60"
-              >
-                Chỉ đánh dấu đã dùng
-              </button>
-              <button
-                type="button"
-                onClick={() => setUseDialogBag(null)}
-                className="w-full min-h-[40px] text-sm text-[var(--muted)]"
-              >
-                Hủy
-              </button>
+                    setModalSaving(true);
+                    setUseVolumeError('');
+                    try {
+                      await onUseBag(target, false, finalMl);
+                      setUseDialogBag(null);
+                    } catch {
+                      setUseVolumeError('Không thể cập nhật túi sữa. Vui lòng thử lại.');
+                    } finally {
+                      setModalSaving(false);
+                    }
+                  }}
+                  className="w-full min-h-[48px] rounded-2xl border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--foreground)] text-sm font-semibold disabled:opacity-60"
+                >
+                  Chỉ đánh dấu đã dùng
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUseDialogBag(null)}
+                  className="w-full min-h-[40px] text-sm text-[var(--muted)]"
+                >
+                  Hủy
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

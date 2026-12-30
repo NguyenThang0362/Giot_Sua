@@ -12,6 +12,11 @@ import {
 } from 'lucide-react';
 import type { ActiveDirectTimer, CareLog, FamilyDoc, StashBag } from '../lib/types';
 import {
+  getBagOriginalMl,
+  getBagRemainingMl,
+  isBagOpenPartial,
+} from '../lib/stash';
+import {
   calculateAgeDetail,
   computeNextDue,
   formatElapsedVi,
@@ -174,28 +179,37 @@ export const DashboardView: React.FC<Props> = ({
     let chilledMl = 0;
     let chilledBags = 0;
     let chilledUnmeasured = 0;
+    let chilledOpenUnknown = 0;
     let frozenMl = 0;
     let frozenBags = 0;
     let frozenUnmeasured = 0;
+    let frozenOpenUnknown = 0;
     for (const b of stash) {
       if (b.status !== 'available') continue;
+      const orig = getBagOriginalMl(b);
+      const rem = getBagRemainingMl(b);
+      const isOpenUnknown = isBagOpenPartial(b) && orig === 0;
       if (b.storage === 'chilled') {
-        chilledMl += b.volumeMl;
+        chilledMl += rem;
         chilledBags += 1;
-        if (b.volumeMl === 0) chilledUnmeasured += 1;
+        if (isOpenUnknown) chilledOpenUnknown += 1;
+        else if (orig === 0) chilledUnmeasured += 1;
       } else {
-        frozenMl += b.volumeMl;
+        frozenMl += rem;
         frozenBags += 1;
-        if (b.volumeMl === 0) frozenUnmeasured += 1;
+        if (isOpenUnknown) frozenOpenUnknown += 1;
+        else if (orig === 0) frozenUnmeasured += 1;
       }
     }
     return {
       chilledMl,
       chilledBags,
       chilledUnmeasured,
+      chilledOpenUnknown,
       frozenMl,
       frozenBags,
       frozenUnmeasured,
+      frozenOpenUnknown,
     };
   }, [stash]);
 
@@ -665,6 +679,12 @@ export const DashboardView: React.FC<Props> = ({
                 </span>
                 <span className="block text-[11px] text-[var(--muted)]">
                   {stashSummary.chilledBags} túi
+                  {stashSummary.chilledOpenUnknown > 0 && (
+                    <span className="text-[var(--warning)]">
+                      {' '}
+                      · {stashSummary.chilledOpenUnknown} đang dở (+ ?)
+                    </span>
+                  )}
                   {stashSummary.chilledUnmeasured > 0 && (
                     <span className="text-[var(--warning)]">
                       {' '}
@@ -688,6 +708,12 @@ export const DashboardView: React.FC<Props> = ({
                 </span>
                 <span className="block text-[11px] text-[var(--muted)]">
                   {stashSummary.frozenBags} túi
+                  {stashSummary.frozenOpenUnknown > 0 && (
+                    <span className="text-[var(--warning)]">
+                      {' '}
+                      · {stashSummary.frozenOpenUnknown} đang dở (+ ?)
+                    </span>
+                  )}
                   {stashSummary.frozenUnmeasured > 0 && (
                     <span className="text-[var(--warning)]">
                       {' '}

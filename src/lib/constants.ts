@@ -9,6 +9,8 @@ export const MAX_STASH_NOTE_LEN = 160;
 export const MAX_AMOUNT_ML = 2000;
 export const MAX_SIDE_ML = 1000;
 export const MAX_STASH_ML = 1000;
+export const MAX_STASH_USED_ML = 2000;
+export const MAX_STASH_USED_COUNT = 50;
 export const MAX_DURATION_MIN = 240;
 
 export const DEFAULT_NIGHT_START_HOUR = 21;

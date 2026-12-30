@@ -7,6 +7,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -28,8 +29,15 @@ import {
   MAX_SIDE_ML,
   MAX_STASH_ML,
   MAX_STASH_NOTE_LEN,
+  MAX_STASH_USED_COUNT,
+  MAX_STASH_USED_ML,
 } from './constants';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  getBagOriginalMl,
+  getBagUsedCount,
+  getBagUsedMl,
+} from './stash';
 import type {
   CareLog,
   FamilyDoc,
@@ -262,12 +270,14 @@ export function subscribeStash(
   familyId: string,
   onData: (bags: StashBag[], hasPendingWrites: boolean) => void,
   onError: (err: Error) => void,
-  maxItems = 200
+  maxItems = 500
 ): Unsubscribe {
   const path = `families/${familyId}/stash`;
+  // Order newest-first so old used bags never push newer available bags out of the window.
+  // Client-side helpers sort open/oldest available bags first for FIFO usage.
   const q = query(
     collection(db, 'families', familyId, 'stash'),
-    orderBy('pumpedAt', 'asc'),
+    orderBy('pumpedAt', 'desc'),
     limit(maxItems)
   );
   return onSnapshot(
@@ -279,6 +289,11 @@ export function subscribeStash(
         return {
           id: d.id,
           volumeMl: Number(raw.volumeMl) || 0,
+          originalVolumeMl:
+            typeof raw.originalVolumeMl === 'number' ? raw.originalVolumeMl : undefined,
+          usedMl: typeof raw.usedMl === 'number' ? raw.usedMl : undefined,
+          usedCount: typeof raw.usedCount === 'number' ? raw.usedCount : undefined,
+          usedAt: typeof raw.usedAt === 'number' ? raw.usedAt : undefined,
           storage: raw.storage === 'frozen' ? 'frozen' : 'chilled',
           pumpedAt: Number(raw.pumpedAt) || 0,
           thawedAt: Number(raw.thawedAt) || 0,
@@ -400,14 +415,150 @@ export interface CreateCareLogInput {
   caregiver: string;
   note: string;
   consumeStashBagId?: string;
+  consumeBagSnapshot?: StashBag | null;
+  keepBagRemaining?: boolean;
   updateStashVolumeMl?: number;
   saveToStashStorage?: StashStorage | null;
+}
+
+function buildBagConsumePatch(
+  existingBag: {
+    volumeMl: number;
+    originalVolumeMl?: number;
+    usedMl?: number;
+    usedCount?: number;
+    status?: string;
+  },
+  feedAmountMl: number,
+  keepRemaining: boolean,
+  logId: string,
+  happenedAt: number,
+  overrideOrigMl?: number
+): { patch: Record<string, unknown>; closed: boolean; remainingMl: number; usedMl: number } {
+  const normalizedBag = {
+    id: '',
+    storage: 'chilled' as StashStorage,
+    pumpedAt: happenedAt,
+    thawedAt: 0,
+    status: existingBag.status === 'used' ? ('used' as const) : ('available' as const),
+    sourceLogId: '',
+    usedLogId: '',
+    note: '',
+    volumeMl: Number(existingBag.volumeMl) || 0,
+    originalVolumeMl:
+      typeof existingBag.originalVolumeMl === 'number'
+        ? existingBag.originalVolumeMl
+        : undefined,
+    usedMl: typeof existingBag.usedMl === 'number' ? existingBag.usedMl : undefined,
+    usedCount: typeof existingBag.usedCount === 'number' ? existingBag.usedCount : undefined,
+  };
+
+  const prevOrig =
+    typeof overrideOrigMl === 'number' && overrideOrigMl > 0
+      ? clampInt(overrideOrigMl, 0, MAX_STASH_ML)
+      : getBagOriginalMl(normalizedBag);
+  const prevUsed = getBagUsedMl(normalizedBag);
+  const prevCount = getBagUsedCount(normalizedBag);
+
+  const nextUsed = clampInt(prevUsed + Math.max(0, feedAmountMl), 0, MAX_STASH_USED_ML);
+  const nextCount = clampInt(prevCount + 1, 0, MAX_STASH_USED_COUNT);
+
+  if (keepRemaining) {
+    if (prevOrig > 0) {
+      if (nextUsed >= prevOrig) {
+        return {
+          closed: true,
+          remainingMl: 0,
+          usedMl: nextUsed,
+          patch: {
+            status: 'used',
+            volumeMl: 0,
+            originalVolumeMl: prevOrig,
+            usedMl: nextUsed,
+            usedCount: nextCount,
+            usedAt: clampInt(happenedAt, 1577836800001, 4102444799999),
+            usedLogId: logId,
+            updatedAt: serverTimestamp(),
+          },
+        };
+      }
+      const remainingMl = Math.max(0, prevOrig - nextUsed);
+      return {
+        closed: false,
+        remainingMl,
+        usedMl: nextUsed,
+        patch: {
+          status: 'available',
+          volumeMl: clampInt(remainingMl, 0, MAX_STASH_ML),
+          originalVolumeMl: prevOrig,
+          usedMl: nextUsed,
+          usedCount: nextCount,
+          usedAt: 0,
+          usedLogId: logId,
+          updatedAt: serverTimestamp(),
+        },
+      };
+    }
+
+    // Unknown total bag (e.g. A = 80 + ?)
+    return {
+      closed: false,
+      remainingMl: 0,
+      usedMl: nextUsed,
+      patch: {
+        status: 'available',
+        volumeMl: 0,
+        originalVolumeMl: 0,
+        usedMl: nextUsed,
+        usedCount: nextCount,
+        usedAt: 0,
+        usedLogId: logId,
+        updatedAt: serverTimestamp(),
+      },
+    };
+  }
+
+  // User explicitly chose "Đã dùng hết túi"
+  return {
+    closed: true,
+    remainingMl: 0,
+    usedMl: nextUsed,
+    patch: {
+      status: 'used',
+      volumeMl: 0,
+      originalVolumeMl: prevOrig > 0 ? prevOrig : clampInt(nextUsed, 0, MAX_STASH_ML),
+      usedMl: nextUsed,
+      usedCount: nextCount,
+      usedAt: clampInt(happenedAt, 1577836800001, 4102444799999),
+      usedLogId: logId,
+      updatedAt: serverTimestamp(),
+    },
+  };
+}
+
+function isNetworkUnavailableError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code || '';
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    code === 'failed-precondition' ||
+    msg.includes('offline') ||
+    msg.includes('network')
+  );
 }
 
 export async function createCareLogAtomic(
   familyId: string,
   input: CreateCareLogInput
-): Promise<{ logId: string; createdBagId: string | null; consumedBagId: string | null }> {
+): Promise<{
+  logId: string;
+  createdBagId: string | null;
+  consumedBagId: string | null;
+  bagClosed: boolean;
+  remainingMl: number;
+  bagUsedMl: number;
+  usedOfflineFallback: boolean;
+}> {
   const logId = makeDocId('log');
   const logRef = doc(db, 'families', familyId, 'logs', logId);
   const path = `families/${familyId}/logs/${logId}`;
@@ -420,36 +571,138 @@ export async function createCareLogAtomic(
   const caregiver = safeStr(input.caregiver, MAX_CAREGIVER_LEN) || 'Mẹ';
   const note = safeStr(input.note, MAX_LOG_NOTE_LEN);
 
-  let createdBagId: string | null = null;
-  let consumedBagId: string | null = null;
-  const batch = writeBatch(db);
-
-  if (
+  const shouldConsumeBag = Boolean(
     input.type === 'feed_bottle' &&
-    input.consumeStashBagId &&
-    (input.milkSource === 'chilled' || input.milkSource === 'frozen')
-  ) {
-    consumedBagId = input.consumeStashBagId;
-    const bagRef = doc(db, 'families', familyId, 'stash', consumedBagId);
-    const bagUpdate: Record<string, unknown> = {
-      status: 'used',
-      usedLogId: logId,
+      input.consumeStashBagId &&
+      (input.milkSource === 'chilled' || input.milkSource === 'frozen')
+  );
+
+  // Use online transaction when consuming a shared stash bag to avoid two-device conflicts.
+  // Gracefully fall back to writeBatch when offline so a 3 AM feed is never lost.
+  if (shouldConsumeBag && input.consumeStashBagId) {
+    const bagId = input.consumeStashBagId;
+    const bagRef = doc(db, 'families', familyId, 'stash', bagId);
+    const keepRemaining = Boolean(input.keepBagRemaining);
+    const logPayload = {
+      type: input.type,
+      happenedAt,
+      amountMl,
+      leftMl,
+      rightMl,
+      durationMin,
+      side: input.side,
+      milkSource: input.milkSource,
+      stashBagId: bagId,
+      caregiver,
+      note,
+      createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (
-      typeof input.updateStashVolumeMl === 'number' &&
-      input.updateStashVolumeMl > 0
-    ) {
-      bagUpdate.volumeMl = clampInt(input.updateStashVolumeMl, 0, MAX_STASH_ML);
+
+    const canTryTransaction = typeof navigator === 'undefined' || navigator.onLine;
+    if (canTryTransaction) {
+      try {
+        const txRes = await runTransaction(db, async (tx) => {
+          const snap = await tx.get(bagRef);
+          if (!snap.exists()) {
+            throw new Error('BAG_NOT_FOUND');
+          }
+          const raw = snap.data();
+          if (raw.status === 'used') {
+            throw new Error('BAG_ALREADY_USED');
+          }
+          const computed = buildBagConsumePatch(
+            {
+              volumeMl: Number(raw.volumeMl) || 0,
+              originalVolumeMl:
+                typeof raw.originalVolumeMl === 'number' ? raw.originalVolumeMl : undefined,
+              usedMl: typeof raw.usedMl === 'number' ? raw.usedMl : undefined,
+              usedCount: typeof raw.usedCount === 'number' ? raw.usedCount : undefined,
+              status: typeof raw.status === 'string' ? raw.status : 'available',
+            },
+            amountMl,
+            keepRemaining,
+            logId,
+            happenedAt,
+            input.updateStashVolumeMl
+          );
+          tx.update(bagRef, computed.patch);
+          tx.set(logRef, logPayload);
+          return computed;
+        });
+
+        return {
+          logId,
+          createdBagId: null,
+          consumedBagId: bagId,
+          bagClosed: txRes.closed,
+          remainingMl: txRes.remainingMl,
+          bagUsedMl: txRes.usedMl,
+          usedOfflineFallback: false,
+        };
+      } catch (error) {
+        if (error instanceof Error && error.message === 'BAG_ALREADY_USED') {
+          throw new Error(
+            'Túi này vừa được máy khác dùng hết — hãy chọn túi khác hoặc bỏ trừ kho.'
+          );
+        }
+        if (error instanceof Error && error.message === 'BAG_NOT_FOUND') {
+          throw new Error('Túi sữa không còn trong kho — vui lòng chọn lại túi khác.');
+        }
+        if (!isNetworkUnavailableError(error)) {
+          handleFirestoreError(error, OperationType.WRITE, path);
+        }
+      }
     }
-    batch.update(bagRef, bagUpdate);
+
+    // Offline fallback using local bag snapshot
+    const fallbackBag = input.consumeBagSnapshot || {
+      volumeMl: 0,
+      originalVolumeMl: 0,
+      usedMl: 0,
+      usedCount: 0,
+      status: 'available',
+    };
+    const computed = buildBagConsumePatch(
+      fallbackBag,
+      amountMl,
+      keepRemaining,
+      logId,
+      happenedAt,
+      input.updateStashVolumeMl
+    );
+    const batch = writeBatch(db);
+    batch.update(bagRef, computed.patch);
+    batch.set(logRef, logPayload);
+    try {
+      await batch.commit();
+      return {
+        logId,
+        createdBagId: null,
+        consumedBagId: bagId,
+        bagClosed: computed.closed,
+        remainingMl: computed.remainingMl,
+        bagUsedMl: computed.usedMl,
+        usedOfflineFallback: true,
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
   }
+
+  let createdBagId: string | null = null;
+  const batch = writeBatch(db);
 
   if (input.type === 'pump' && input.saveToStashStorage) {
     createdBagId = makeDocId('bag');
     const bagRef = doc(db, 'families', familyId, 'stash', createdBagId);
+    const initialMl = clampInt(amountMl, 0, MAX_STASH_ML);
     batch.set(bagRef, {
-      volumeMl: clampInt(amountMl, 0, MAX_STASH_ML),
+      volumeMl: initialMl,
+      originalVolumeMl: initialMl,
+      usedMl: 0,
+      usedCount: 0,
+      usedAt: 0,
       storage: input.saveToStashStorage,
       pumpedAt: happenedAt,
       thawedAt: 0,
@@ -471,7 +724,7 @@ export async function createCareLogAtomic(
     durationMin,
     side: input.side,
     milkSource: input.milkSource,
-    stashBagId: consumedBagId || createdBagId || '',
+    stashBagId: createdBagId || '',
     caregiver,
     note,
     createdAt: serverTimestamp(),
@@ -480,7 +733,15 @@ export async function createCareLogAtomic(
 
   try {
     await batch.commit();
-    return { logId, createdBagId, consumedBagId };
+    return {
+      logId,
+      createdBagId,
+      consumedBagId: null,
+      bagClosed: false,
+      remainingMl: 0,
+      bagUsedMl: 0,
+      usedOfflineFallback: false,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -508,7 +769,7 @@ export async function updateCareLog(
   const clampedAmountMl = clampInt(patch.amountMl, 0, MAX_AMOUNT_ML);
 
   const batch = writeBatch(db);
-  batch.update(doc(db, 'families', familyId, 'logs', logId), {
+  const logUpdate: Record<string, unknown> = {
     happenedAt: clampedHappenedAt,
     amountMl: clampedAmountMl,
     leftMl: clampInt(patch.leftMl, 0, MAX_SIDE_ML),
@@ -519,35 +780,118 @@ export async function updateCareLog(
     caregiver: safeStr(patch.caregiver, MAX_CAREGIVER_LEN) || 'Mẹ',
     note: safeStr(patch.note, MAX_LOG_NOTE_LEN),
     updatedAt: serverTimestamp(),
-  });
+  };
 
   if (existingLog?.stashBagId && allStash) {
     const linked = allStash.find((b) => b.id === existingLog.stashBagId);
     if (linked) {
       const bagRef = doc(db, 'families', familyId, 'stash', linked.id);
-      if (
-        existingLog.type === 'pump' &&
-        linked.status === 'available' &&
-        linked.sourceLogId === logId
-      ) {
-        batch.update(bagRef, {
-          volumeMl: clampInt(clampedAmountMl, 0, MAX_STASH_ML),
-          pumpedAt: clampedHappenedAt,
-          updatedAt: serverTimestamp(),
-        });
-      } else if (
-        existingLog.type === 'feed_bottle' &&
-        linked.status === 'used' &&
-        linked.usedLogId === logId &&
-        clampedAmountMl > 0
-      ) {
-        batch.update(bagRef, {
-          volumeMl: clampInt(clampedAmountMl, 0, MAX_STASH_ML),
-          updatedAt: serverTimestamp(),
-        });
+      const prevUsed = getBagUsedMl(linked);
+      const prevCount = getBagUsedCount(linked);
+      const prevOrig = getBagOriginalMl(linked);
+
+      if (existingLog.type === 'pump' && linked.sourceLogId === logId) {
+        if (clampedAmountMl > 0 && clampedAmountMl < prevUsed) {
+          throw new Error(
+            `Túi sữa liên kết đã lấy ${prevUsed} ml, không thể hạ lượng hút xuống thấp hơn ${prevUsed} ml.`
+          );
+        }
+        if (clampedAmountMl === 0) {
+          batch.update(bagRef, {
+            originalVolumeMl: 0,
+            volumeMl: 0,
+            pumpedAt: clampedHappenedAt,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          const nextOrig = clampInt(clampedAmountMl, 0, MAX_STASH_ML);
+          const nextRemaining = Math.max(0, nextOrig - prevUsed);
+          const bagPatch: Record<string, unknown> = {
+            originalVolumeMl: nextOrig,
+            volumeMl: clampInt(nextRemaining, 0, MAX_STASH_ML),
+            pumpedAt: clampedHappenedAt,
+            updatedAt: serverTimestamp(),
+          };
+          if (nextRemaining > 0 && linked.status === 'used') {
+            bagPatch.status = 'available';
+            bagPatch.usedAt = 0;
+          }
+          batch.update(bagRef, bagPatch);
+        }
+      } else if (existingLog.type === 'feed_bottle') {
+        const switchedAwayFromStash =
+          patch.milkSource !== 'chilled' && patch.milkSource !== 'frozen';
+        const oldAmount = Math.max(0, existingLog.amountMl || 0);
+
+        if (switchedAwayFromStash) {
+          // Refund old drawn amount back to the bag and unlink the log
+          logUpdate.stashBagId = '';
+          if (prevUsed > 0) {
+            const nextUsed = Math.max(0, prevUsed - oldAmount);
+            const nextCount = Math.max(0, prevCount - 1);
+            const nextRemaining = prevOrig > 0 ? Math.max(0, prevOrig - nextUsed) : 0;
+            batch.update(bagRef, {
+              status: 'available',
+              usedAt: 0,
+              usedLogId: linked.usedLogId === logId ? '' : linked.usedLogId,
+              volumeMl: clampInt(nextRemaining, 0, MAX_STASH_ML),
+              originalVolumeMl: prevOrig,
+              usedMl: nextUsed,
+              usedCount: nextCount,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.update(bagRef, {
+              status: 'available',
+              usedAt: 0,
+              usedLogId: '',
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } else {
+          // Adjust usedMl by delta so multi-draw partial bags remain accurate
+          const delta = clampedAmountMl - oldAmount;
+          if (delta !== 0) {
+            if (prevUsed > 0 || prevCount > 0) {
+              const nextUsed = clampInt(prevUsed + delta, 0, MAX_STASH_USED_ML);
+              if (prevOrig > 0) {
+                const nextRemaining = Math.max(0, prevOrig - nextUsed);
+                const bagPatch: Record<string, unknown> = {
+                  usedMl: nextUsed,
+                  volumeMl: clampInt(nextRemaining, 0, MAX_STASH_ML),
+                  updatedAt: serverTimestamp(),
+                };
+                if (nextRemaining > 0 && linked.status === 'used') {
+                  bagPatch.status = 'available';
+                  bagPatch.usedAt = 0;
+                } else if (nextRemaining === 0 && linked.status === 'available') {
+                  bagPatch.status = 'used';
+                  bagPatch.usedAt = clampedHappenedAt;
+                }
+                batch.update(bagRef, bagPatch);
+              } else {
+                batch.update(bagRef, {
+                  usedMl: nextUsed,
+                  volumeMl: 0,
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            } else if (linked.status === 'used' && linked.usedLogId === logId && clampedAmountMl > 0) {
+              batch.update(bagRef, {
+                volumeMl: 0,
+                originalVolumeMl: clampInt(clampedAmountMl, 0, MAX_STASH_ML),
+                usedMl: clampInt(clampedAmountMl, 0, MAX_STASH_USED_ML),
+                usedCount: 1,
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+        }
       }
     }
   }
+
+  batch.update(doc(db, 'families', familyId, 'logs', logId), logUpdate);
 
   try {
     await batch.commit();
@@ -560,28 +904,63 @@ export async function deleteCareLogAtomic(
   familyId: string,
   log: CareLog,
   allStash: StashBag[]
-): Promise<{ restoredBag: boolean; removedBag: boolean }> {
+): Promise<{
+  restoredBag: boolean;
+  removedBag: boolean;
+  previousBagSnapshot: StashBag | null;
+}> {
   const batch = writeBatch(db);
   const logRef = doc(db, 'families', familyId, 'logs', log.id);
   batch.delete(logRef);
 
   let restoredBag = false;
   let removedBag = false;
+  let previousBagSnapshot: StashBag | null = null;
 
   if (log.type === 'feed_bottle' && log.stashBagId) {
     const linked = allStash.find((b) => b.id === log.stashBagId);
-    if (linked && linked.status === 'used' && linked.usedLogId === log.id) {
+    if (linked) {
+      const prevUsed = getBagUsedMl(linked);
+      const prevCount = getBagUsedCount(linked);
+      const prevOrig = getBagOriginalMl(linked);
       const bagRef = doc(db, 'families', familyId, 'stash', linked.id);
-      batch.update(bagRef, {
-        status: 'available',
-        usedLogId: '',
-        updatedAt: serverTimestamp(),
-      });
-      restoredBag = true;
+
+      if (prevUsed > 0 || prevCount > 0) {
+        previousBagSnapshot = linked;
+        const nextUsed = Math.max(0, prevUsed - Math.max(0, log.amountMl || 0));
+        const nextCount = Math.max(0, prevCount - 1);
+        const nextRemaining = prevOrig > 0 ? Math.max(0, prevOrig - nextUsed) : 0;
+        batch.update(bagRef, {
+          status: 'available',
+          usedAt: 0,
+          usedLogId: linked.usedLogId === log.id ? '' : linked.usedLogId,
+          volumeMl: clampInt(nextRemaining, 0, MAX_STASH_ML),
+          originalVolumeMl: prevOrig,
+          usedMl: nextUsed,
+          usedCount: nextCount,
+          updatedAt: serverTimestamp(),
+        });
+        restoredBag = true;
+      } else if (linked.status === 'used' && linked.usedLogId === log.id) {
+        previousBagSnapshot = linked;
+        batch.update(bagRef, {
+          status: 'available',
+          usedAt: 0,
+          usedLogId: '',
+          updatedAt: serverTimestamp(),
+        });
+        restoredBag = true;
+      }
     }
   } else if (log.type === 'pump' && log.stashBagId) {
     const linked = allStash.find((b) => b.id === log.stashBagId);
-    if (linked && linked.status === 'available' && linked.sourceLogId === log.id) {
+    if (
+      linked &&
+      linked.status === 'available' &&
+      linked.sourceLogId === log.id &&
+      getBagUsedMl(linked) === 0
+    ) {
+      previousBagSnapshot = linked;
       batch.delete(doc(db, 'families', familyId, 'stash', linked.id));
       removedBag = true;
     }
@@ -589,7 +968,7 @@ export async function deleteCareLogAtomic(
 
   try {
     await batch.commit();
-    return { restoredBag, removedBag };
+    return { restoredBag, removedBag, previousBagSnapshot };
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `families/${familyId}/logs/${log.id}`);
   }
@@ -622,13 +1001,22 @@ export async function restoreCareLogAtomic(
     const bagRef = doc(db, 'families', familyId, 'stash', restoreStashBag.id);
     if (log.type === 'feed_bottle') {
       batch.update(bagRef, {
-        status: 'used',
-        usedLogId: log.id,
+        status: restoreStashBag.status,
+        volumeMl: clampInt(restoreStashBag.volumeMl, 0, MAX_STASH_ML),
+        originalVolumeMl: clampInt(getBagOriginalMl(restoreStashBag), 0, MAX_STASH_ML),
+        usedMl: clampInt(getBagUsedMl(restoreStashBag), 0, MAX_STASH_USED_ML),
+        usedCount: clampInt(getBagUsedCount(restoreStashBag), 0, MAX_STASH_USED_COUNT),
+        usedAt: clampInt(restoreStashBag.usedAt || 0, 0, 4102444799999),
+        usedLogId: restoreStashBag.usedLogId || log.id,
         updatedAt: serverTimestamp(),
       });
     } else if (log.type === 'pump') {
       batch.set(bagRef, {
         volumeMl: clampInt(restoreStashBag.volumeMl, 0, MAX_STASH_ML),
+        originalVolumeMl: clampInt(getBagOriginalMl(restoreStashBag), 0, MAX_STASH_ML),
+        usedMl: clampInt(getBagUsedMl(restoreStashBag), 0, MAX_STASH_USED_ML),
+        usedCount: clampInt(getBagUsedCount(restoreStashBag), 0, MAX_STASH_USED_COUNT),
+        usedAt: 0,
         storage: restoreStashBag.storage,
         pumpedAt: clampInt(restoreStashBag.pumpedAt, 1577836800001, 4102444799999),
         thawedAt: clampInt(restoreStashBag.thawedAt, 0, 4102444799999),
@@ -655,9 +1043,14 @@ export async function addStashBag(
 ): Promise<string> {
   const bagId = makeDocId('bag');
   const path = `families/${familyId}/stash/${bagId}`;
+  const initialMl = clampInt(input.volumeMl, 0, MAX_STASH_ML);
   try {
     await setDoc(doc(db, 'families', familyId, 'stash', bagId), {
-      volumeMl: clampInt(input.volumeMl, 0, MAX_STASH_ML),
+      volumeMl: initialMl,
+      originalVolumeMl: initialMl,
+      usedMl: 0,
+      usedCount: 0,
+      usedAt: 0,
       storage: input.storage,
       pumpedAt: clampInt(input.pumpedAt, 1577836800001, 4102444799999),
       thawedAt: 0,
@@ -694,12 +1087,30 @@ export async function thawStashBag(
 export async function updateStashBagVolume(
   familyId: string,
   bagId: string,
-  volumeMl: number
+  volumeMl: number,
+  options?: { mode?: 'total' | 'remaining'; bag?: StashBag }
 ): Promise<void> {
   const path = `families/${familyId}/stash/${bagId}`;
+  const usedMl = options?.bag ? getBagUsedMl(options.bag) : 0;
+  const mode = options?.mode || 'total';
+
+  let nextOrig = clampInt(volumeMl, 0, MAX_STASH_ML);
+  let nextRemaining = nextOrig;
+
+  if (usedMl > 0) {
+    if (mode === 'remaining') {
+      nextRemaining = clampInt(volumeMl, 0, MAX_STASH_ML);
+      nextOrig = clampInt(usedMl + nextRemaining, 0, MAX_STASH_ML);
+    } else {
+      nextOrig = clampInt(volumeMl, Math.min(usedMl, MAX_STASH_ML), MAX_STASH_ML);
+      nextRemaining = Math.max(0, nextOrig - usedMl);
+    }
+  }
+
   try {
     await updateDoc(doc(db, 'families', familyId, 'stash', bagId), {
-      volumeMl: clampInt(volumeMl, 0, MAX_STASH_ML),
+      volumeMl: nextRemaining,
+      originalVolumeMl: nextOrig,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -714,7 +1125,11 @@ export async function markStashBagUsed(
 ): Promise<void> {
   const batch = writeBatch(db);
   const bagRef = doc(db, 'families', familyId, 'stash', bag.id);
-  const finalVolumeMl =
+  const happenedAt = clampInt(options.happenedAt, 1577836800001, 4102444799999);
+  const prevUsed = getBagUsedMl(bag);
+  const prevCount = getBagUsedCount(bag);
+  const prevOrig = getBagOriginalMl(bag);
+  const drawMl =
     typeof options.volumeMl === 'number'
       ? clampInt(options.volumeMl, 0, MAX_STASH_ML)
       : clampInt(bag.volumeMl, 0, MAX_STASH_ML);
@@ -722,16 +1137,22 @@ export async function markStashBagUsed(
   if (options.alsoLogFeed) {
     const logId = makeDocId('log');
     const logRef = doc(db, 'families', familyId, 'logs', logId);
+    const nextUsed = clampInt(prevUsed + drawMl, 0, MAX_STASH_USED_ML);
+    const nextCount = clampInt(prevCount + 1, 0, MAX_STASH_USED_COUNT);
     batch.update(bagRef, {
-      volumeMl: finalVolumeMl,
+      volumeMl: 0,
+      originalVolumeMl: prevOrig > 0 ? prevOrig : clampInt(nextUsed, 0, MAX_STASH_ML),
+      usedMl: nextUsed,
+      usedCount: nextCount,
+      usedAt: happenedAt,
       status: 'used',
       usedLogId: logId,
       updatedAt: serverTimestamp(),
     });
     batch.set(logRef, {
       type: 'feed_bottle',
-      happenedAt: clampInt(options.happenedAt, 1577836800001, 4102444799999),
-      amountMl: clampInt(finalVolumeMl, 0, MAX_AMOUNT_ML),
+      happenedAt,
+      amountMl: clampInt(drawMl, 0, MAX_AMOUNT_ML),
       leftMl: 0,
       rightMl: 0,
       durationMin: 0,
@@ -745,7 +1166,12 @@ export async function markStashBagUsed(
     });
   } else {
     batch.update(bagRef, {
-      volumeMl: finalVolumeMl,
+      volumeMl: 0,
+      originalVolumeMl:
+        prevOrig > 0 ? prevOrig : clampInt(Math.max(prevUsed, drawMl), 0, MAX_STASH_ML),
+      usedMl: prevUsed,
+      usedCount: prevCount,
+      usedAt: happenedAt,
       status: 'used',
       usedLogId: '',
       updatedAt: serverTimestamp(),
@@ -756,6 +1182,57 @@ export async function markStashBagUsed(
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `families/${familyId}/stash/${bag.id}`);
+  }
+}
+
+export async function restoreStashBag(familyId: string, bag: StashBag): Promise<'full' | 'open_unknown' | 'open_remaining'> {
+  const path = `families/${familyId}/stash/${bag.id}`;
+  const prevOrig = getBagOriginalMl(bag);
+  const prevUsed = getBagUsedMl(bag);
+  const prevCount = getBagUsedCount(bag);
+
+  try {
+    // Case 1: Bag was only marked used without any linked feed log → restore full bag
+    if (prevCount === 0 && !bag.usedLogId && prevUsed === 0) {
+      await updateDoc(doc(db, 'families', familyId, 'stash', bag.id), {
+        status: 'available',
+        usedAt: 0,
+        volumeMl: clampInt(prevOrig, 0, MAX_STASH_ML),
+        originalVolumeMl: clampInt(prevOrig, 0, MAX_STASH_ML),
+        usedMl: 0,
+        usedCount: 0,
+        updatedAt: serverTimestamp(),
+      });
+      return 'full';
+    }
+
+    // Case 2: Bag still had unconsumed known volume
+    if (prevOrig > prevUsed) {
+      const remainingMl = prevOrig - prevUsed;
+      await updateDoc(doc(db, 'families', familyId, 'stash', bag.id), {
+        status: 'available',
+        usedAt: 0,
+        volumeMl: clampInt(remainingMl, 0, MAX_STASH_ML),
+        originalVolumeMl: clampInt(prevOrig, 0, MAX_STASH_ML),
+        updatedAt: serverTimestamp(),
+      });
+      return 'open_remaining';
+    }
+
+    // Case 3: Bag had been closed as 160/160 or legacy used with feed log → reopen as "160 + ?" without deleting feed logs
+    const reopenedUsed = prevUsed > 0 ? prevUsed : prevOrig;
+    await updateDoc(doc(db, 'families', familyId, 'stash', bag.id), {
+      status: 'available',
+      usedAt: 0,
+      volumeMl: 0,
+      originalVolumeMl: 0,
+      usedMl: clampInt(reopenedUsed, 0, MAX_STASH_USED_ML),
+      usedCount: prevCount > 0 ? prevCount : 1,
+      updatedAt: serverTimestamp(),
+    });
+    return 'open_unknown';
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
