@@ -140,7 +140,7 @@ service cloud.firestore {
           'createdAt',
           'updatedAt'
         ])
-        && data.volumeMl is int && data.volumeMl >= 1 && data.volumeMl <= 1000
+        && data.volumeMl is int && data.volumeMl >= 0 && data.volumeMl <= 1000
         && data.storage in ['chilled', 'frozen']
         && data.pumpedAt is int && data.pumpedAt > 1577836800000 && data.pumpedAt < 4102444800000
         && data.thawedAt is int && data.thawedAt >= 0 && data.thawedAt < 4102444800000

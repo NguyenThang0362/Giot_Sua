@@ -38,13 +38,17 @@ import {
   thawStashBag,
   updateCareLog,
   updateFamilyProfile,
+  updateStashBagVolume,
 } from './lib/familyService';
 import {
+  clearCachedFamily,
   clearFamilyId,
   getActiveDirectTimer,
+  getCachedFamily,
   getSavedCaregiver,
   getSavedFamilyId,
   saveActiveDirectTimer,
+  saveCachedFamily,
   saveFamilyId,
 } from './lib/storage';
 import type {
@@ -65,10 +69,16 @@ function GiotSuaApp() {
   const isOnline = useOnlineStatus();
 
   const [familyId, setFamilyId] = useState<string>(() => getSavedFamilyId());
-  const [family, setFamily] = useState<FamilyDoc | null>(null);
+  const [family, setFamily] = useState<FamilyDoc | null>(() => {
+    const savedId = getSavedFamilyId();
+    return savedId ? getCachedFamily(savedId) : null;
+  });
   const [logs, setLogs] = useState<CareLog[]>([]);
   const [stash, setStash] = useState<StashBag[]>([]);
-  const [loadingFamily, setLoadingFamily] = useState<boolean>(() => Boolean(getSavedFamilyId()));
+  const [loadingFamily, setLoadingFamily] = useState<boolean>(() => {
+    const savedId = getSavedFamilyId();
+    return Boolean(savedId) && !getCachedFamily(savedId);
+  });
   const [syncPending, setSyncPending] = useState(false);
   const [fatalError, setFatalError] = useState<string | null>(null);
 
@@ -121,22 +131,36 @@ function GiotSuaApp() {
       return;
     }
 
-    setLoadingFamily(true);
+    const cached = getCachedFamily(familyId);
+    if (cached) {
+      setFamily(cached);
+      setLoadingFamily(false);
+    } else {
+      setLoadingFamily(true);
+    }
     setFatalError(null);
     let logsPending = false;
     let stashPending = false;
 
     const unsubFamily = subscribeFamily(
       familyId,
-      (docData) => {
+      (docData, meta) => {
         if (!docData) {
+          // Critical fix: NEVER kick the user back to FamilyGate due to a cold/stale local cache miss!
+          // Wait until Firestore server authoritatively confirms the document does not exist.
+          if (meta.fromCache || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+            return;
+          }
+          clearCachedFamily();
           setFamily(null);
           setLoadingFamily(false);
           setFatalError('Không tìm thấy dữ liệu cho Mã Gia Đình này.');
           return;
         }
         setFamily(docData);
+        saveCachedFamily(docData);
         setLoadingFamily(false);
+        setFatalError(null);
         // One-time server clock offset calibration using real Firestore updatedAt
         if (!offsetMeasuredRef.current && docData.updatedAt) {
           offsetMeasuredRef.current = true;
@@ -185,6 +209,7 @@ function GiotSuaApp() {
 
   const handleEnterFamily = (docData: FamilyDoc) => {
     saveFamilyId(docData.familyId);
+    saveCachedFamily(docData);
     setFamilyId(docData.familyId);
     setFamily(docData);
     setTab('dashboard');
@@ -194,6 +219,7 @@ function GiotSuaApp() {
 
   const handleLeaveFamily = () => {
     clearFamilyId();
+    clearCachedFamily();
     setFamilyId('');
     setFamily(null);
     setLogs([]);
@@ -247,6 +273,7 @@ function GiotSuaApp() {
     caregiver: string;
     note: string;
     consumeStashBagId?: string;
+    updateStashVolumeMl?: number;
     saveToStashStorage?: StashStorage | null;
   }) => {
     if (!familyId) return;
@@ -257,7 +284,8 @@ function GiotSuaApp() {
           ? ' · Đã cất ngăn đông'
           : ' · Đã cất ngăn mát'
         : '';
-      showToast(`Đã lưu hút ${payload.amountMl} ml${stashMsg}`, { tone: 'success' });
+      const amtText = payload.amountMl === 0 ? 'cữ hút (chưa ghi ml)' : `hút ${payload.amountMl} ml`;
+      showToast(`Đã lưu ${amtText}${stashMsg}`, { tone: 'success' });
     } else if (payload.type === 'feed_direct') {
       showToast(`Đã lưu bú trực tiếp ${payload.durationMin} phút`, { tone: 'success' });
     } else {
@@ -317,8 +345,18 @@ function GiotSuaApp() {
   }) => {
     if (!familyId) return;
     await addStashBag(familyId, input);
+    const label = input.volumeMl === 0 ? 'túi chưa ghi ml' : `túi ${input.volumeMl} ml`;
     showToast(
-      `Đã thêm túi ${input.volumeMl} ml vào ${input.storage === 'frozen' ? 'ngăn đông' : 'ngăn mát'}`,
+      `Đã thêm ${label} vào ${input.storage === 'frozen' ? 'ngăn đông' : 'ngăn mát'}`,
+      { tone: 'success' }
+    );
+  };
+
+  const handleUpdateBagVolume = async (bag: StashBag, volumeMl: number) => {
+    if (!familyId) return;
+    await updateStashBagVolume(familyId, bag.id, volumeMl);
+    showToast(
+      volumeMl === 0 ? 'Đã đặt lại túi thành chưa ghi ml' : `Đã bổ sung ${volumeMl} ml cho túi sữa`,
       { tone: 'success' }
     );
   };
@@ -326,22 +364,26 @@ function GiotSuaApp() {
   const handleThawBag = async (bag: StashBag) => {
     if (!familyId) return;
     await thawStashBag(familyId, bag.id, nowMs);
-    showToast(`Đã chuyển túi ${bag.volumeMl} ml sang ngăn mát (dùng trong 24g)`, {
+    const label = bag.volumeMl === 0 ? 'túi (chưa ghi ml)' : `túi ${bag.volumeMl} ml`;
+    showToast(`Đã chuyển ${label} sang ngăn mát (dùng trong 24g)`, {
       tone: 'success',
     });
   };
 
-  const handleUseBag = async (bag: StashBag, alsoLogFeed: boolean) => {
+  const handleUseBag = async (bag: StashBag, alsoLogFeed: boolean, volumeMl?: number) => {
     if (!familyId) return;
+    const finalMl = typeof volumeMl === 'number' ? volumeMl : bag.volumeMl;
     await markStashBagUsed(familyId, bag, {
       alsoLogFeed,
       happenedAt: nowMs,
       caregiver: getSavedCaregiver(),
+      volumeMl: finalMl,
     });
+    const label = finalMl === 0 ? 'túi' : `túi ${finalMl} ml`;
     showToast(
       alsoLogFeed
-        ? `Đã trừ túi ${bag.volumeMl} ml & ghi cữ bé bú`
-        : `Đã đánh dấu dùng túi ${bag.volumeMl} ml`,
+        ? `Đã trừ ${label} & ghi cữ bé bú`
+        : `Đã đánh dấu dùng ${label}`,
       { tone: 'success' }
     );
   };
@@ -349,7 +391,8 @@ function GiotSuaApp() {
   const handleDeleteBag = async (bag: StashBag) => {
     if (!familyId) return;
     await deleteStashBag(familyId, bag.id);
-    showToast(`Đã xóa túi ${bag.volumeMl} ml`, { tone: 'neutral' });
+    const label = bag.volumeMl === 0 ? 'túi chưa ghi ml' : `túi ${bag.volumeMl} ml`;
+    showToast(`Đã xóa ${label}`, { tone: 'neutral' });
   };
 
   const handleUpdateProfile = async (patch: {
@@ -411,7 +454,7 @@ function GiotSuaApp() {
 
   if (loadingFamily || !family) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[var(--background)] text-[var(--muted)] gap-3 p-6">
+      <div className="h-dvh overflow-hidden flex flex-col items-center justify-center bg-[var(--background)] text-[var(--muted)] gap-3 p-6">
         <Droplets className="w-7 h-7 text-[var(--primary)] animate-pulse" />
         <p className="text-sm">Đang đồng bộ dữ liệu gia đình...</p>
       </div>
@@ -426,9 +469,9 @@ function GiotSuaApp() {
   ];
 
   return (
-    <div className="min-h-screen bg-[var(--background)] text-[var(--foreground)] flex flex-col">
-      {/* Compact Sticky Header (48px) */}
-      <header className="sticky top-0 z-30 bg-[var(--background)]/92 backdrop-blur-md border-b border-[var(--border)] pt-safe">
+    <div className="h-dvh overflow-hidden bg-[var(--background)] text-[var(--foreground)] flex flex-col">
+      {/* Compact Pinned Header (48px) */}
+      <header className="shrink-0 z-30 bg-[var(--background)]/92 backdrop-blur-md border-b border-[var(--border)] pt-safe">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-12 flex items-center justify-between gap-4">
           <button
             type="button"
@@ -500,8 +543,9 @@ function GiotSuaApp() {
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-3.5 sm:px-6 pt-3.5 pb-20 lg:pb-12">
+      {/* Independent Scrollable Main Content */}
+      <main className="flex-1 min-h-0 w-full overflow-y-auto overscroll-y-contain">
+        <div className="w-full max-w-6xl mx-auto px-3.5 sm:px-6 pt-3.5 pb-6 lg:pb-12">
         {/* Desktop quick-log toolbar */}
         <div className="hidden lg:flex items-center justify-end gap-3 mb-5">
           <button
@@ -543,6 +587,7 @@ function GiotSuaApp() {
             nowMs={nowMs}
             caregiver={getSavedCaregiver()}
             onAddBag={handleAddStashBag}
+            onUpdateBagVolume={handleUpdateBagVolume}
             onThawBag={handleThawBag}
             onUseBag={handleUseBag}
             onDeleteBag={handleDeleteBag}
@@ -578,12 +623,13 @@ function GiotSuaApp() {
             onLeaveFamily={handleLeaveFamily}
           />
         )}
+        </div>
       </main>
 
-      {/* Fixed Mobile Bottom Tab Bar (56px) */}
+      {/* Docked Mobile Bottom Tab Bar (56px) */}
       <nav
         aria-label="Điều hướng chính"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--background)]/94 backdrop-blur-md border-t border-[var(--border)] pb-safe"
+        className="lg:hidden shrink-0 z-40 bg-[var(--background)]/94 backdrop-blur-md border-t border-[var(--border)] pb-safe"
       >
         <div className="grid grid-cols-4 h-[56px]">
           {navItems.map((item) => {

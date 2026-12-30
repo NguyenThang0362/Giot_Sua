@@ -351,8 +351,18 @@ export const HistoryView: React.FC<Props> = ({
                     </div>
                   </div>
                   <div className="text-right shrink-0">
-                    <span className="font-mono-num text-sm font-semibold text-[var(--foreground)]">
-                      {log.type === 'feed_direct' ? `${log.durationMin} phút` : `${log.amountMl} ml`}
+                    <span
+                      className={`text-sm font-semibold ${
+                        log.type === 'pump' && log.amountMl === 0
+                          ? 'text-[var(--warning)] font-medium text-xs'
+                          : 'font-mono-num text-[var(--foreground)]'
+                      }`}
+                    >
+                      {log.type === 'feed_direct'
+                        ? `${log.durationMin} phút`
+                        : log.type === 'pump' && log.amountMl === 0
+                        ? 'Chưa ghi ml'
+                        : `${log.amountMl} ml`}
                     </span>
                     {log.type === 'pump' && (log.leftMl > 0 || log.rightMl > 0) && (
                       <span className="block text-[11px] font-mono-num text-[var(--muted)]">

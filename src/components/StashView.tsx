@@ -7,8 +7,10 @@ import {
   ArrowDownToLine,
   Check,
   X,
+  Pencil,
 } from 'lucide-react';
 import { MAX_STASH_ML, MAX_STASH_NOTE_LEN } from '../lib/constants';
+import { parseClampedInt, sanitizeNumericDraft } from '../lib/numberInput';
 import {
   formatDateInputValue,
   formatDateTimeShortVi,
@@ -27,8 +29,9 @@ interface Props {
     pumpedAt: number;
     note: string;
   }) => Promise<void>;
+  onUpdateBagVolume: (bag: StashBag, volumeMl: number) => Promise<void>;
   onThawBag: (bag: StashBag) => Promise<void>;
-  onUseBag: (bag: StashBag, alsoLogFeed: boolean) => Promise<void>;
+  onUseBag: (bag: StashBag, alsoLogFeed: boolean, volumeMl?: number) => Promise<void>;
   onDeleteBag: (bag: StashBag) => Promise<void>;
 }
 
@@ -36,13 +39,15 @@ export const StashView: React.FC<Props> = ({
   stash,
   nowMs,
   onAddBag,
+  onUpdateBagVolume,
   onThawBag,
   onUseBag,
   onDeleteBag,
 }) => {
   const [filter, setFilter] = useState<'chilled' | 'frozen'>('chilled');
   const [showAdd, setShowAdd] = useState(false);
-  const [newVolume, setNewVolume] = useState(120);
+  const [newVolumeDraft, setNewVolumeDraft] = useState('0');
+  const [newVolumeError, setNewVolumeError] = useState('');
   const [newStorage, setNewStorage] = useState<StashStorage>('chilled');
   const [newDate, setNewDate] = useState(() => formatDateInputValue(nowMs));
   const [newTime, setNewTime] = useState(() => formatTimeInputValue(nowMs));
@@ -50,6 +55,11 @@ export const StashView: React.FC<Props> = ({
   const [submitting, setSubmitting] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [useDialogBag, setUseDialogBag] = useState<StashBag | null>(null);
+  const [useVolumeDraft, setUseVolumeDraft] = useState('');
+  const [useVolumeError, setUseVolumeError] = useState('');
+  const [editVolumeBag, setEditVolumeBag] = useState<StashBag | null>(null);
+  const [editVolumeDraft, setEditVolumeDraft] = useState('');
+  const [editVolumeError, setEditVolumeError] = useState('');
 
   const chilledBags = useMemo(
     () =>
@@ -69,20 +79,30 @@ export const StashView: React.FC<Props> = ({
 
   const chilledTotal = chilledBags.reduce((s, b) => s + b.volumeMl, 0);
   const frozenTotal = frozenBags.reduce((s, b) => s + b.volumeMl, 0);
+  const chilledUnmeasured = chilledBags.filter((b) => b.volumeMl === 0).length;
+  const frozenUnmeasured = frozenBags.filter((b) => b.volumeMl === 0).length;
   const displayed = filter === 'chilled' ? chilledBags : frozenBags;
 
   const handleOpenAdd = () => {
     setNewStorage(filter);
     setNewDate(formatDateInputValue(nowMs));
     setNewTime(formatTimeInputValue(nowMs));
-    setNewVolume(120);
+    setNewVolumeDraft('0');
+    setNewVolumeError('');
     setNewNote('');
     setShowAdd(true);
   };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newVolume < 1 || newVolume > MAX_STASH_ML) return;
+    const trimmed = newVolumeDraft.trim();
+    const parsed = trimmed === '' ? 0 : parseInt(trimmed, 10);
+    if (Number.isNaN(parsed) || parsed < 0 || parsed > MAX_STASH_ML) {
+      setNewVolumeError(`Nhập dung tích từ 0 đến ${MAX_STASH_ML} ml.`);
+      return;
+    }
+    setNewVolumeError('');
+    const newVolume = parseClampedInt(trimmed, 0, MAX_STASH_ML, 0);
     const dm = newDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
     const tm = newTime.match(/^(\d{2}):(\d{2})$/);
     const pumpedAt =
@@ -149,7 +169,14 @@ export const StashView: React.FC<Props> = ({
             {chilledTotal}
             <span className="text-xs font-normal text-[var(--muted)] ml-1">ml</span>
           </p>
-          <p className="text-[11px] text-[var(--muted)] mt-0.5">{chilledBags.length} túi · tối đa 4 ngày</p>
+          <p className="text-[11px] text-[var(--muted)] mt-0.5">
+            {chilledBags.length} túi · tối đa 4 ngày
+            {chilledUnmeasured > 0 && (
+              <span className="block text-[var(--warning)] font-medium mt-0.5">
+                {chilledUnmeasured} túi chưa ghi ml
+              </span>
+            )}
+          </p>
         </button>
 
         <button
@@ -169,7 +196,14 @@ export const StashView: React.FC<Props> = ({
             {frozenTotal}
             <span className="text-xs font-normal text-[var(--muted)] ml-1">ml</span>
           </p>
-          <p className="text-[11px] text-[var(--muted)] mt-0.5">{frozenBags.length} túi · tối đa 6 tháng</p>
+          <p className="text-[11px] text-[var(--muted)] mt-0.5">
+            {frozenBags.length} túi · tối đa 6 tháng
+            {frozenUnmeasured > 0 && (
+              <span className="block text-[var(--warning)] font-medium mt-0.5">
+                {frozenUnmeasured} túi chưa ghi ml
+              </span>
+            )}
+          </p>
         </button>
       </div>
 
@@ -215,13 +249,22 @@ export const StashView: React.FC<Props> = ({
           </div>
           <div className="grid grid-cols-3 gap-2">
             <input
-              type="number"
+              type="text"
               inputMode="numeric"
-              min={1}
-              max={MAX_STASH_ML}
-              value={newVolume}
-              onChange={(e) => setNewVolume(parseInt(e.target.value || '0', 10))}
-              placeholder="ml"
+              pattern="[0-9]*"
+              value={newVolumeDraft}
+              onChange={(e) => {
+                setNewVolumeDraft(sanitizeNumericDraft(e.target.value));
+                if (newVolumeError) setNewVolumeError('');
+              }}
+              onBlur={() => {
+                if (newVolumeDraft.trim() !== '') {
+                  setNewVolumeDraft(
+                    String(parseClampedInt(newVolumeDraft, 0, MAX_STASH_ML, 0))
+                  );
+                }
+              }}
+              placeholder="0 ml"
               className="min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--background)] font-mono-num text-sm"
             />
             <input
@@ -238,6 +281,14 @@ export const StashView: React.FC<Props> = ({
               className="min-h-[44px] px-2.5 rounded-xl border border-[var(--border)] bg-[var(--background)] font-mono-num text-xs"
             />
           </div>
+          {newVolumeError ? (
+            <p className="text-xs text-[var(--danger)]">{newVolumeError}</p>
+          ) : (
+            <p className="text-xs text-[var(--muted)] leading-snug">
+              Để <strong>0</strong> nếu chưa đo ml — khi đổ ra bình uống app sẽ nhắc bạn điền bổ
+              sung sau.
+            </p>
+          )}
           <input
             type="text"
             maxLength={MAX_STASH_NOTE_LEN}
@@ -279,9 +330,15 @@ export const StashView: React.FC<Props> = ({
                 >
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                      <span className="font-mono-num text-lg font-semibold text-[var(--foreground)]">
-                        {bag.volumeMl} ml
-                      </span>
+                      {bag.volumeMl === 0 ? (
+                        <span className="text-sm font-semibold text-[var(--warning)]">
+                          Chưa ghi ml
+                        </span>
+                      ) : (
+                        <span className="font-mono-num text-lg font-semibold text-[var(--foreground)]">
+                          {bag.volumeMl} ml
+                        </span>
+                      )}
                       {idx === 0 && (
                         <span className="text-xs font-semibold text-[var(--primary)]">
                           Dùng trước
@@ -312,10 +369,27 @@ export const StashView: React.FC<Props> = ({
                         </span>
                       )}
                       {bag.note ? <span> · {bag.note}</span> : null}
+                      {bag.volumeMl === 0 && (
+                        <span className="text-[var(--warning)]"> · Nhắc điền khi dùng</span>
+                      )}
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {bag.volumeMl === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditVolumeBag(bag);
+                          setEditVolumeDraft('');
+                          setEditVolumeError('');
+                        }}
+                        className="min-h-[40px] px-3 rounded-xl border border-[var(--warning)]/40 bg-[var(--warning-soft)] text-[var(--warning)] text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 whitespace-nowrap"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Ghi ml</span>
+                      </button>
+                    )}
                     {bag.storage === 'frozen' && (
                       <button
                         type="button"
@@ -328,7 +402,11 @@ export const StashView: React.FC<Props> = ({
                     )}
                     <button
                       type="button"
-                      onClick={() => setUseDialogBag(bag)}
+                      onClick={() => {
+                        setUseDialogBag(bag);
+                        setUseVolumeDraft(bag.volumeMl > 0 ? String(bag.volumeMl) : '');
+                        setUseVolumeError('');
+                      }}
                       className="min-h-[40px] px-3 rounded-xl bg-[var(--primary-soft)] text-[var(--primary)] text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 whitespace-nowrap"
                     >
                       <Check className="w-3.5 h-3.5" />
@@ -366,6 +444,77 @@ export const StashView: React.FC<Props> = ({
         )}
       </section>
 
+      {/* Quick Edit Volume Modal */}
+      {editVolumeBag && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs p-4 animate-fade-fast"
+          onClick={() => setEditVolumeBag(null)}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const parsed = parseInt(editVolumeDraft.trim(), 10);
+              if (
+                !editVolumeDraft.trim() ||
+                Number.isNaN(parsed) ||
+                parsed < 1 ||
+                parsed > MAX_STASH_ML
+              ) {
+                setEditVolumeError(`Nhập số ml từ 1 đến ${MAX_STASH_ML}.`);
+                return;
+              }
+              const target = editVolumeBag;
+              setEditVolumeBag(null);
+              await onUpdateBagVolume(target, parsed);
+            }}
+            className="w-full max-w-sm rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4 animate-sheet-up"
+          >
+            <h3 className="font-display text-lg font-bold">Bổ sung lượng sữa</h3>
+            <p className="text-xs text-[var(--muted)]">
+              Túi vắt lúc{' '}
+              <span className="font-mono-num">
+                {formatDateTimeShortVi(editVolumeBag.pumpedAt)}
+              </span>
+            </p>
+            <label className="block space-y-1">
+              <span className="text-xs text-[var(--muted)]">Số ml thực tế</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                autoFocus
+                value={editVolumeDraft}
+                onChange={(e) => {
+                  setEditVolumeDraft(sanitizeNumericDraft(e.target.value));
+                  if (editVolumeError) setEditVolumeError('');
+                }}
+                placeholder="Ví dụ: 120"
+                className="w-full min-h-[48px] px-4 rounded-xl border border-[var(--border)] bg-[var(--background)] font-mono-num text-base"
+              />
+            </label>
+            {editVolumeError && (
+              <p className="text-xs text-[var(--danger)]">{editVolumeError}</p>
+            )}
+            <div className="space-y-2">
+              <button
+                type="submit"
+                className="w-full min-h-[48px] rounded-2xl bg-[var(--primary)] text-[#FFF9F2] text-sm font-semibold"
+              >
+                Lưu lượng ml
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditVolumeBag(null)}
+                className="w-full min-h-[40px] text-sm text-[var(--muted)]"
+              >
+                Hủy
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Mark Bag Used Choice Modal */}
       {useDialogBag && (
         <div
@@ -377,18 +526,53 @@ export const StashView: React.FC<Props> = ({
             className="w-full max-w-sm rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4 animate-sheet-up"
           >
             <h3 className="font-display text-lg font-bold">
-              Dùng túi {useDialogBag.volumeMl} ml
+              {useDialogBag.volumeMl === 0
+                ? 'Dùng túi chưa ghi ml'
+                : `Dùng túi ${useDialogBag.volumeMl} ml`}
             </h3>
-            <p className="text-sm text-[var(--muted)] leading-relaxed">
-              Bạn có muốn ghi luôn thành một cữ bé bú bình lúc này không?
-            </p>
+            {useDialogBag.volumeMl === 0 ? (
+              <div className="space-y-2">
+                <p className="text-xs text-[var(--warning)] leading-relaxed">
+                  Túi này chưa ghi ml lúc cất — nhập lượng sữa thực tế vừa đổ ra bình để tính đúng
+                  tổng ml cho bé:
+                </p>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  autoFocus
+                  value={useVolumeDraft}
+                  onChange={(e) => {
+                    setUseVolumeDraft(sanitizeNumericDraft(e.target.value));
+                    if (useVolumeError) setUseVolumeError('');
+                  }}
+                  placeholder="Nhập số ml (ví dụ: 120)"
+                  className="w-full min-h-[46px] px-3.5 rounded-xl border border-[var(--border)] bg-[var(--background)] font-mono-num text-sm"
+                />
+                {useVolumeError && (
+                  <p className="text-xs text-[var(--danger)]">{useVolumeError}</p>
+                )}
+              </div>
+            ) : (
+              <p className="text-sm text-[var(--muted)] leading-relaxed">
+                Bạn có muốn ghi luôn thành một cữ bé bú bình lúc này không?
+              </p>
+            )}
             <div className="space-y-2">
               <button
                 type="button"
                 onClick={async () => {
                   const target = useDialogBag;
+                  const finalMl =
+                    target.volumeMl > 0
+                      ? target.volumeMl
+                      : parseClampedInt(useVolumeDraft, 0, MAX_STASH_ML, 0);
+                  if (finalMl <= 0) {
+                    setUseVolumeError('Nhập số ml bé bú để ghi cữ (lớn hơn 0 ml).');
+                    return;
+                  }
                   setUseDialogBag(null);
-                  await onUseBag(target, true);
+                  await onUseBag(target, true, finalMl);
                 }}
                 className="w-full min-h-[48px] rounded-2xl bg-[var(--primary)] text-[#FFF9F2] text-sm font-semibold"
               >
@@ -398,8 +582,12 @@ export const StashView: React.FC<Props> = ({
                 type="button"
                 onClick={async () => {
                   const target = useDialogBag;
+                  const finalMl =
+                    target.volumeMl > 0
+                      ? target.volumeMl
+                      : parseClampedInt(useVolumeDraft, 0, MAX_STASH_ML, 0);
                   setUseDialogBag(null);
-                  await onUseBag(target, false);
+                  await onUseBag(target, false, finalMl);
                 }}
                 className="w-full min-h-[48px] rounded-2xl border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--foreground)] text-sm font-semibold"
               >

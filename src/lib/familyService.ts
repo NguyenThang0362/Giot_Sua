@@ -160,32 +160,45 @@ export async function createFamilyDoc(input: {
   }
 }
 
+export interface SnapshotMeta {
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+}
+
 export function subscribeFamily(
   familyId: string,
-  onData: (family: FamilyDoc | null) => void,
+  onData: (family: FamilyDoc | null, meta: SnapshotMeta) => void,
   onError: (err: Error) => void
 ): Unsubscribe {
   const path = `families/${familyId}`;
   return onSnapshot(
     doc(db, 'families', familyId),
+    { includeMetadataChanges: true },
     (snap) => {
+      const meta: SnapshotMeta = {
+        fromCache: snap.metadata.fromCache,
+        hasPendingWrites: snap.metadata.hasPendingWrites,
+      };
       if (!snap.exists()) {
-        onData(null);
+        onData(null, meta);
         return;
       }
       const data = snap.data() as FamilyDoc;
-      onData({
-        ...data,
-        familyId,
-        caregivers:
-          Array.isArray(data.caregivers) && data.caregivers.length > 0
-            ? data.caregivers
-            : DEFAULT_CAREGIVERS,
-        monthlyOverrides:
-          data.monthlyOverrides && typeof data.monthlyOverrides === 'object'
-            ? data.monthlyOverrides
-            : {},
-      });
+      onData(
+        {
+          ...data,
+          familyId,
+          caregivers:
+            Array.isArray(data.caregivers) && data.caregivers.length > 0
+              ? data.caregivers
+              : DEFAULT_CAREGIVERS,
+          monthlyOverrides:
+            data.monthlyOverrides && typeof data.monthlyOverrides === 'object'
+              ? data.monthlyOverrides
+              : {},
+        },
+        meta
+      );
     },
     (error) => {
       try {
@@ -343,9 +356,11 @@ export async function saveMonthlyOverride(
   const cleanOverride: MonthlyOverride = {
     dailyTargetMl: clampInt(override.dailyTargetMl, 100, 3000),
     feedDayIntervalMin: clampInt(override.feedDayIntervalMin, 30, 600),
-    feedNightIntervalMin: clampInt(override.feedNightIntervalMin, 30, 720),
+    feedNightIntervalMin:
+      override.feedNightIntervalMin <= 0 ? 0 : clampInt(override.feedNightIntervalMin, 30, 720),
     pumpDayIntervalMin: clampInt(override.pumpDayIntervalMin, 30, 600),
-    pumpNightIntervalMin: clampInt(override.pumpNightIntervalMin, 30, 720),
+    pumpNightIntervalMin:
+      override.pumpNightIntervalMin <= 0 ? 0 : clampInt(override.pumpNightIntervalMin, 30, 720),
   };
   try {
     await updateDoc(doc(db, 'families', familyId), {
@@ -385,6 +400,7 @@ export interface CreateCareLogInput {
   caregiver: string;
   note: string;
   consumeStashBagId?: string;
+  updateStashVolumeMl?: number;
   saveToStashStorage?: StashStorage | null;
 }
 
@@ -415,18 +431,25 @@ export async function createCareLogAtomic(
   ) {
     consumedBagId = input.consumeStashBagId;
     const bagRef = doc(db, 'families', familyId, 'stash', consumedBagId);
-    batch.update(bagRef, {
+    const bagUpdate: Record<string, unknown> = {
       status: 'used',
       usedLogId: logId,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (
+      typeof input.updateStashVolumeMl === 'number' &&
+      input.updateStashVolumeMl > 0
+    ) {
+      bagUpdate.volumeMl = clampInt(input.updateStashVolumeMl, 0, MAX_STASH_ML);
+    }
+    batch.update(bagRef, bagUpdate);
   }
 
-  if (input.type === 'pump' && input.saveToStashStorage && amountMl >= 1) {
+  if (input.type === 'pump' && input.saveToStashStorage) {
     createdBagId = makeDocId('bag');
     const bagRef = doc(db, 'families', familyId, 'stash', createdBagId);
     batch.set(bagRef, {
-      volumeMl: clampInt(amountMl, 1, MAX_STASH_ML),
+      volumeMl: clampInt(amountMl, 0, MAX_STASH_ML),
       storage: input.saveToStashStorage,
       pumpedAt: happenedAt,
       thawedAt: 0,
@@ -569,7 +592,7 @@ export async function restoreCareLogAtomic(
       });
     } else if (log.type === 'pump') {
       batch.set(bagRef, {
-        volumeMl: clampInt(restoreStashBag.volumeMl, 1, MAX_STASH_ML),
+        volumeMl: clampInt(restoreStashBag.volumeMl, 0, MAX_STASH_ML),
         storage: restoreStashBag.storage,
         pumpedAt: clampInt(restoreStashBag.pumpedAt, 1577836800001, 4102444799999),
         thawedAt: clampInt(restoreStashBag.thawedAt, 0, 4102444799999),
@@ -598,7 +621,7 @@ export async function addStashBag(
   const path = `families/${familyId}/stash/${bagId}`;
   try {
     await setDoc(doc(db, 'families', familyId, 'stash', bagId), {
-      volumeMl: clampInt(input.volumeMl, 1, MAX_STASH_ML),
+      volumeMl: clampInt(input.volumeMl, 0, MAX_STASH_ML),
       storage: input.storage,
       pumpedAt: clampInt(input.pumpedAt, 1577836800001, 4102444799999),
       thawedAt: 0,
@@ -632,18 +655,39 @@ export async function thawStashBag(
   }
 }
 
+export async function updateStashBagVolume(
+  familyId: string,
+  bagId: string,
+  volumeMl: number
+): Promise<void> {
+  const path = `families/${familyId}/stash/${bagId}`;
+  try {
+    await updateDoc(doc(db, 'families', familyId, 'stash', bagId), {
+      volumeMl: clampInt(volumeMl, 0, MAX_STASH_ML),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function markStashBagUsed(
   familyId: string,
   bag: StashBag,
-  options: { alsoLogFeed: boolean; happenedAt: number; caregiver: string }
+  options: { alsoLogFeed: boolean; happenedAt: number; caregiver: string; volumeMl?: number }
 ): Promise<void> {
   const batch = writeBatch(db);
   const bagRef = doc(db, 'families', familyId, 'stash', bag.id);
+  const finalVolumeMl =
+    typeof options.volumeMl === 'number'
+      ? clampInt(options.volumeMl, 0, MAX_STASH_ML)
+      : clampInt(bag.volumeMl, 0, MAX_STASH_ML);
 
   if (options.alsoLogFeed) {
     const logId = makeDocId('log');
     const logRef = doc(db, 'families', familyId, 'logs', logId);
     batch.update(bagRef, {
+      volumeMl: finalVolumeMl,
       status: 'used',
       usedLogId: logId,
       updatedAt: serverTimestamp(),
@@ -651,7 +695,7 @@ export async function markStashBagUsed(
     batch.set(logRef, {
       type: 'feed_bottle',
       happenedAt: clampInt(options.happenedAt, 1577836800001, 4102444799999),
-      amountMl: clampInt(bag.volumeMl, 0, MAX_AMOUNT_ML),
+      amountMl: clampInt(finalVolumeMl, 0, MAX_AMOUNT_ML),
       leftMl: 0,
       rightMl: 0,
       durationMin: 0,
@@ -665,6 +709,7 @@ export async function markStashBagUsed(
     });
   } else {
     batch.update(bagRef, {
+      volumeMl: finalVolumeMl,
       status: 'used',
       usedLogId: '',
       updatedAt: serverTimestamp(),

@@ -109,8 +109,8 @@ export const FamilyGate: React.FC<Props> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[var(--background)] text-[var(--foreground)] flex flex-col">
-      <header className="w-full max-w-5xl mx-auto px-4 h-12 flex items-center justify-between pt-safe">
+    <div className="h-dvh overflow-hidden bg-[var(--background)] text-[var(--foreground)] flex flex-col">
+      <header className="shrink-0 w-full max-w-5xl mx-auto px-4 h-12 flex items-center justify-between pt-safe">
         <div className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
           <Droplets className="w-4 h-4 text-[var(--primary)]" />
           <span className="font-display text-base font-bold tracking-tight">Giọt Sữa</span>
@@ -126,7 +126,8 @@ export const FamilyGate: React.FC<Props> = ({
         </button>
       </header>
 
-      <main className="flex-1 w-full max-w-5xl mx-auto px-4 py-5 lg:py-12 grid lg:grid-cols-12 gap-6 lg:gap-10 items-center">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain pb-safe">
+        <main className="w-full max-w-5xl mx-auto px-4 py-5 lg:py-12 min-h-full grid lg:grid-cols-12 gap-6 lg:gap-10 items-center">
         <section className="lg:col-span-6 space-y-3">
           <h1 className="font-display text-2xl sm:text-3xl lg:text-[34px] font-bold leading-[1.2] tracking-tight text-balance">
             Ghi nhanh cữ bú &amp; hút sữa bằng một tay, đồng bộ cả nhà trong tích tắc.
@@ -300,7 +301,8 @@ export const FamilyGate: React.FC<Props> = ({
             )}
           </div>
         </section>
-      </main>
+        </main>
+      </div>
     </div>
   );
 };

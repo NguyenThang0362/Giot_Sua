@@ -154,7 +154,7 @@
       "properties": {
         "volumeMl": {
           "type": "integer",
-          "description": "Dung tích túi sữa (ml, 1-1000)."
+          "description": "Dung tích túi sữa (ml, 0-1000; 0 nghĩa là chưa đo lượng, điền bổ sung khi dùng)."
         },
         "storage": {
           "type": "string",

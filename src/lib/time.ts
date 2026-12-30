@@ -257,12 +257,23 @@ export interface NextDueInfo {
   rhythm: 'day' | 'night';
   remainingMs: number;
   isOverdue: boolean;
+  isNightOff: boolean;
   dueTimeLabel: string;
+}
+
+function getNextMorningMs(refMs: number, nightEndHour: number): number {
+  const d = new Date(refMs);
+  d.setHours(nightEndHour, 0, 0, 0);
+  if (d.getTime() <= refMs) {
+    d.setDate(d.getDate() + 1);
+  }
+  return d.getTime();
 }
 
 /**
  * Dự kiến cữ tiếp theo thuần toán học từ mốc thời gian thật của cữ gần nhất:
  * - Cữ thực hiện trong khung giờ đêm -> dùng giãn cách đêm
+ * - Nếu giãn cách đêm = 0 (nghỉ đêm) -> không nhắc trong khung đêm, hẹn sáng hôm sau
  * - Cữ thực hiện trong khung giờ ngày -> dùng giãn cách ngày
  */
 export function computeNextDue(
@@ -274,6 +285,28 @@ export function computeNextDue(
   nightEndHour: number
 ): NextDueInfo {
   const wasNight = isNightTimeMs(lastHappenedAtMs, nightStartHour, nightEndHour);
+
+  if (nightIntervalMin <= 0) {
+    const dayDueAtMs = lastHappenedAtMs + dayIntervalMin * 60 * 1000;
+    const dueFallsInNight = isNightTimeMs(dayDueAtMs, nightStartHour, nightEndHour);
+    if (wasNight || dueFallsInNight) {
+      const morningMs = getNextMorningMs(
+        wasNight ? lastHappenedAtMs : dayDueAtMs,
+        nightEndHour
+      );
+      const remainingMs = morningMs - nowMs;
+      return {
+        dueAtMs: morningMs,
+        intervalMin: 0,
+        rhythm: 'night',
+        remainingMs,
+        isOverdue: remainingMs <= 0,
+        isNightOff: true,
+        dueTimeLabel: formatTime24(morningMs),
+      };
+    }
+  }
+
   const intervalMin = wasNight ? nightIntervalMin : dayIntervalMin;
   const dueAtMs = lastHappenedAtMs + intervalMin * 60 * 1000;
   const remainingMs = dueAtMs - nowMs;
@@ -284,6 +317,7 @@ export function computeNextDue(
     rhythm: wasNight ? 'night' : 'day',
     remainingMs,
     isOverdue: remainingMs <= 0,
+    isNightOff: false,
     dueTimeLabel: formatTime24(dueAtMs),
   };
 }

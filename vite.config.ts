@@ -66,6 +66,7 @@ export default defineConfig(() => {
           theme_color: '#14100D',
           background_color: '#14100D',
           display: 'standalone',
+          display_override: ['standalone'],
           orientation: 'portrait-primary',
           start_url: './',
           scope: './',

@@ -166,19 +166,30 @@ export const DashboardView: React.FC<Props> = ({
   const stashSummary = useMemo(() => {
     let chilledMl = 0;
     let chilledBags = 0;
+    let chilledUnmeasured = 0;
     let frozenMl = 0;
     let frozenBags = 0;
+    let frozenUnmeasured = 0;
     for (const b of stash) {
       if (b.status !== 'available') continue;
       if (b.storage === 'chilled') {
         chilledMl += b.volumeMl;
         chilledBags += 1;
+        if (b.volumeMl === 0) chilledUnmeasured += 1;
       } else {
         frozenMl += b.volumeMl;
         frozenBags += 1;
+        if (b.volumeMl === 0) frozenUnmeasured += 1;
       }
     }
-    return { chilledMl, chilledBags, frozenMl, frozenBags };
+    return {
+      chilledMl,
+      chilledBags,
+      chilledUnmeasured,
+      frozenMl,
+      frozenBags,
+      frozenUnmeasured,
+    };
   }, [stash]);
 
   const recentLogs = useMemo(() => logs.slice(0, 6), [logs]);
@@ -264,27 +275,56 @@ export const DashboardView: React.FC<Props> = ({
               </div>
               <div className="pt-2 border-t border-[var(--border)] flex flex-col sm:flex-row sm:items-center justify-between gap-0.5 sm:gap-2 text-[11px] sm:text-xs">
                 <span className="flex items-center gap-1 text-[var(--muted)] truncate">
-                  {feedDue.rhythm === 'night' ? (
+                  {feedDue.isNightOff && feedDue.isOverdue ? (
+                    <Sun className="w-3 h-3 text-[var(--primary)] shrink-0" />
+                  ) : feedDue.rhythm === 'night' ? (
                     <Moon className="w-3 h-3 text-[var(--primary)] shrink-0" />
                   ) : (
                     <Sun className="w-3 h-3 text-[var(--primary)] shrink-0" />
                   )}
                   <span className="truncate">
-                    Tới{' '}
-                    <strong className="font-mono-num text-[var(--foreground)]">
-                      {feedDue.dueTimeLabel}
-                    </strong>{' '}
-                    <span className="hidden sm:inline">
-                      ({feedDue.rhythm === 'night' ? 'đêm' : 'ngày'} · +{formatIntervalVi(feedDue.intervalMin)})
-                    </span>
+                    {feedDue.isNightOff ? (
+                      feedDue.isOverdue ? (
+                        <>
+                          Từ{' '}
+                          <strong className="font-mono-num text-[var(--foreground)]">
+                            {feedDue.dueTimeLabel}
+                          </strong>
+                        </>
+                      ) : (
+                        <>
+                          Nghỉ đêm ·{' '}
+                          <strong className="font-mono-num text-[var(--foreground)]">
+                            {feedDue.dueTimeLabel}
+                          </strong>
+                        </>
+                      )
+                    ) : (
+                      <>
+                        Tới{' '}
+                        <strong className="font-mono-num text-[var(--foreground)]">
+                          {feedDue.dueTimeLabel}
+                        </strong>{' '}
+                        <span className="hidden sm:inline">
+                          ({feedDue.rhythm === 'night' ? 'đêm' : 'ngày'} · +
+                          {formatIntervalVi(feedDue.intervalMin)})
+                        </span>
+                      </>
+                    )}
                   </span>
                 </span>
                 <span
                   className={`font-mono-num font-semibold whitespace-nowrap ${
-                    feedDue.isOverdue ? 'text-[var(--warning)]' : 'text-[var(--success)]'
+                    feedDue.isNightOff && !feedDue.isOverdue
+                      ? 'text-[var(--muted)]'
+                      : feedDue.isOverdue
+                      ? 'text-[var(--warning)]'
+                      : 'text-[var(--success)]'
                   }`}
                 >
-                  {feedDue.isOverdue
+                  {feedDue.isNightOff && !feedDue.isOverdue
+                    ? 'Tạm nghỉ'
+                    : feedDue.isOverdue
                     ? `Quá ${formatElapsedVi(feedDue.remainingMs).compact}`
                     : `Còn ${formatElapsedVi(feedDue.remainingMs).compact}`}
                 </span>
@@ -334,7 +374,11 @@ export const DashboardView: React.FC<Props> = ({
                   {formatElapsedVi(nowMs - lastPump.happenedAt).primary}
                 </p>
                 <p className="text-[11px] sm:text-xs text-[var(--muted)] mt-1.5 truncate">
-                  <span>{lastPump.amountMl}ml</span>
+                  {lastPump.amountMl === 0 ? (
+                    <span className="text-[var(--warning)] font-medium">Chưa ghi ml</span>
+                  ) : (
+                    <span>{lastPump.amountMl}ml</span>
+                  )}
                   {lastPump.leftMl > 0 || lastPump.rightMl > 0 ? (
                     <span>
                       {' '}
@@ -347,27 +391,56 @@ export const DashboardView: React.FC<Props> = ({
               </div>
               <div className="pt-2 border-t border-[var(--border)] flex flex-col sm:flex-row sm:items-center justify-between gap-0.5 sm:gap-2 text-[11px] sm:text-xs">
                 <span className="flex items-center gap-1 text-[var(--muted)] truncate">
-                  {pumpDue.rhythm === 'night' ? (
+                  {pumpDue.isNightOff && pumpDue.isOverdue ? (
+                    <Sun className="w-3 h-3 text-[var(--accent)] shrink-0" />
+                  ) : pumpDue.rhythm === 'night' ? (
                     <Moon className="w-3 h-3 text-[var(--accent)] shrink-0" />
                   ) : (
                     <Sun className="w-3 h-3 text-[var(--accent)] shrink-0" />
                   )}
                   <span className="truncate">
-                    Tới{' '}
-                    <strong className="font-mono-num text-[var(--foreground)]">
-                      {pumpDue.dueTimeLabel}
-                    </strong>{' '}
-                    <span className="hidden sm:inline">
-                      ({pumpDue.rhythm === 'night' ? 'đêm' : 'ngày'} · +{formatIntervalVi(pumpDue.intervalMin)})
-                    </span>
+                    {pumpDue.isNightOff ? (
+                      pumpDue.isOverdue ? (
+                        <>
+                          Từ{' '}
+                          <strong className="font-mono-num text-[var(--foreground)]">
+                            {pumpDue.dueTimeLabel}
+                          </strong>
+                        </>
+                      ) : (
+                        <>
+                          Nghỉ đêm ·{' '}
+                          <strong className="font-mono-num text-[var(--foreground)]">
+                            {pumpDue.dueTimeLabel}
+                          </strong>
+                        </>
+                      )
+                    ) : (
+                      <>
+                        Tới{' '}
+                        <strong className="font-mono-num text-[var(--foreground)]">
+                          {pumpDue.dueTimeLabel}
+                        </strong>{' '}
+                        <span className="hidden sm:inline">
+                          ({pumpDue.rhythm === 'night' ? 'đêm' : 'ngày'} · +
+                          {formatIntervalVi(pumpDue.intervalMin)})
+                        </span>
+                      </>
+                    )}
                   </span>
                 </span>
                 <span
                   className={`font-mono-num font-semibold whitespace-nowrap ${
-                    pumpDue.isOverdue ? 'text-[var(--warning)]' : 'text-[var(--success)]'
+                    pumpDue.isNightOff && !pumpDue.isOverdue
+                      ? 'text-[var(--muted)]'
+                      : pumpDue.isOverdue
+                      ? 'text-[var(--warning)]'
+                      : 'text-[var(--success)]'
                   }`}
                 >
-                  {pumpDue.isOverdue
+                  {pumpDue.isNightOff && !pumpDue.isOverdue
+                    ? 'Tạm nghỉ'
+                    : pumpDue.isOverdue
                     ? `Quá ${formatElapsedVi(pumpDue.remainingMs).compact}`
                     : `Còn ${formatElapsedVi(pumpDue.remainingMs).compact}`}
                 </span>
@@ -560,6 +633,12 @@ export const DashboardView: React.FC<Props> = ({
                 </span>
                 <span className="block text-[11px] text-[var(--muted)]">
                   {stashSummary.chilledBags} túi
+                  {stashSummary.chilledUnmeasured > 0 && (
+                    <span className="text-[var(--warning)]">
+                      {' '}
+                      · {stashSummary.chilledUnmeasured} chưa ghi ml
+                    </span>
+                  )}
                 </span>
               </span>
             </div>
@@ -577,6 +656,12 @@ export const DashboardView: React.FC<Props> = ({
                 </span>
                 <span className="block text-[11px] text-[var(--muted)]">
                   {stashSummary.frozenBags} túi
+                  {stashSummary.frozenUnmeasured > 0 && (
+                    <span className="text-[var(--warning)]">
+                      {' '}
+                      · {stashSummary.frozenUnmeasured} chưa ghi ml
+                    </span>
+                  )}
                 </span>
               </span>
             </div>
@@ -666,6 +751,10 @@ export const DashboardView: React.FC<Props> = ({
                     {log.type === 'feed_direct' ? (
                       <span className="font-mono-num text-xs sm:text-sm font-semibold text-[var(--foreground)]">
                         {log.durationMin}p
+                      </span>
+                    ) : log.type === 'pump' && log.amountMl === 0 ? (
+                      <span className="text-xs font-medium text-[var(--warning)]">
+                        Chưa ghi ml
                       </span>
                     ) : (
                       <span className="font-mono-num text-xs sm:text-sm font-semibold text-[var(--foreground)]">

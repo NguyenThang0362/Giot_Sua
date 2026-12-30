@@ -19,6 +19,7 @@ import {
   MAX_SIDE_ML,
   PUMP_PRESETS_ML,
 } from '../lib/constants';
+import { parseClampedInt, sanitizeNumericDraft } from '../lib/numberInput';
 import {
   formatDateTimeShortVi,
   formatDateInputValue,
@@ -50,6 +51,7 @@ interface SavePayload {
   caregiver: string;
   note: string;
   consumeStashBagId?: string;
+  updateStashVolumeMl?: number;
   saveToStashStorage?: StashStorage | null;
 }
 
@@ -108,9 +110,12 @@ export const QuickLogSheet: React.FC<Props> = ({
 
   const [type, setType] = useState<LogType>(initialType);
   const [amountMl, setAmountMl] = useState<number>(120);
+  const [amountDraft, setAmountDraft] = useState<string>('120');
   const [splitSides, setSplitSides] = useState(false);
   const [leftMl, setLeftMl] = useState<number>(0);
+  const [leftDraft, setLeftDraft] = useState<string>('0');
   const [rightMl, setRightMl] = useState<number>(0);
+  const [rightDraft, setRightDraft] = useState<string>('0');
   const [durationMin, setDurationMin] = useState<number>(15);
   const [side, setSide] = useState<FeedSide>('both');
   const [milkSource, setMilkSource] = useState<MilkSource>('fresh');
@@ -154,11 +159,17 @@ export const QuickLogSheet: React.FC<Props> = ({
     setSubmitting(false);
 
     if (editingLog) {
+      const editAmt = editingLog.amountMl || 0;
+      const editLeft = editingLog.leftMl || 0;
+      const editRight = editingLog.rightMl || 0;
       setType(editingLog.type);
-      setAmountMl(editingLog.amountMl || 0);
-      setSplitSides(editingLog.leftMl > 0 || editingLog.rightMl > 0);
-      setLeftMl(editingLog.leftMl || 0);
-      setRightMl(editingLog.rightMl || 0);
+      setAmountMl(editAmt);
+      setAmountDraft(String(editAmt));
+      setSplitSides(editLeft > 0 || editRight > 0);
+      setLeftMl(editLeft);
+      setLeftDraft(String(editLeft));
+      setRightMl(editRight);
+      setRightDraft(String(editRight));
       setDurationMin(editingLog.durationMin || 0);
       setSide(editingLog.side || 'both');
       setMilkSource(editingLog.milkSource || 'fresh');
@@ -178,7 +189,9 @@ export const QuickLogSheet: React.FC<Props> = ({
     const lastDirect = logs.find((l) => l.type === 'feed_direct');
 
     if (initialType === 'pump') {
-      setAmountMl(lastPump && lastPump.amountMl > 0 ? lastPump.amountMl : 120);
+      const initAmt = lastPump && lastPump.amountMl > 0 ? lastPump.amountMl : 120;
+      setAmountMl(initAmt);
+      setAmountDraft(String(initAmt));
       setDurationMin(lastPump && lastPump.durationMin > 0 ? lastPump.durationMin : 20);
       setSaveToStash('chilled');
     } else if (initialType === 'feed_direct') {
@@ -186,14 +199,18 @@ export const QuickLogSheet: React.FC<Props> = ({
       setSide(activeTimer?.side || lastDirect?.side || 'left');
       setSaveToStash(null);
     } else {
-      setAmountMl(lastBottle && lastBottle.amountMl > 0 ? lastBottle.amountMl : 120);
+      const initAmt = lastBottle && lastBottle.amountMl > 0 ? lastBottle.amountMl : 120;
+      setAmountMl(initAmt);
+      setAmountDraft(String(initAmt));
       setMilkSource('fresh');
       setSaveToStash(null);
     }
 
     setSplitSides(false);
     setLeftMl(0);
+    setLeftDraft('0');
     setRightMl(0);
+    setRightDraft('0');
     setSelectedBagId('');
     const savedCg = getSavedCaregiver();
     setCaregiver(family.caregivers.includes(savedCg) ? savedCg : family.caregivers[0] || 'Mẹ');
@@ -225,12 +242,32 @@ export const QuickLogSheet: React.FC<Props> = ({
     setTimeStr(formatTimeInputValue(target));
   };
 
+  const setAmountValue = (next: number) => {
+    const clamped = Math.max(0, Math.min(MAX_AMOUNT_ML, next));
+    setAmountMl(clamped);
+    setAmountDraft(String(clamped));
+  };
+
+  const setLeftValue = (next: number) => {
+    const clamped = Math.max(0, Math.min(MAX_SIDE_ML, next));
+    setLeftMl(clamped);
+    setLeftDraft(String(clamped));
+  };
+
+  const setRightValue = (next: number) => {
+    const clamped = Math.max(0, Math.min(MAX_SIDE_ML, next));
+    setRightMl(clamped);
+    setRightDraft(String(clamped));
+  };
+
   const effectiveTotalMl =
     type === 'pump' && splitSides ? Math.min(MAX_AMOUNT_ML, leftMl + rightMl) : amountMl;
 
   const handleSelectBag = (bag: StashBag) => {
     setSelectedBagId(bag.id);
-    setAmountMl(bag.volumeMl);
+    if (bag.volumeMl > 0) {
+      setAmountValue(bag.volumeMl);
+    }
   };
 
   const handleStopAndFillTimer = () => {
@@ -244,10 +281,6 @@ export const QuickLogSheet: React.FC<Props> = ({
 
     if (type === 'feed_bottle' && effectiveTotalMl <= 0) {
       setError('Vui lòng nhập lượng sữa bé bú (lớn hơn 0 ml).');
-      return;
-    }
-    if (type === 'pump' && effectiveTotalMl <= 0) {
-      setError('Vui lòng nhập lượng sữa hút được (lớn hơn 0 ml).');
       return;
     }
     if (type === 'feed_direct' && durationMin <= 0) {
@@ -287,6 +320,22 @@ export const QuickLogSheet: React.FC<Props> = ({
           !conflictWarning
             ? selectedBagId
             : '',
+        updateStashVolumeMl: (() => {
+          if (
+            isEditing ||
+            type !== 'feed_bottle' ||
+            (milkSource !== 'chilled' && milkSource !== 'frozen') ||
+            !selectedBagId ||
+            conflictWarning
+          ) {
+            return undefined;
+          }
+          const targetBag = stash.find((b) => b.id === selectedBagId);
+          if (targetBag && targetBag.volumeMl === 0 && effectiveTotalMl > 0) {
+            return Math.min(MAX_AMOUNT_ML, Math.round(effectiveTotalMl));
+          }
+          return undefined;
+        })(),
         saveToStashStorage: !isEditing && type === 'pump' ? saveToStash : null,
       };
 
@@ -407,10 +456,10 @@ export const QuickLogSheet: React.FC<Props> = ({
                     onClick={() => {
                       if (!splitSides) {
                         const half = Math.round(amountMl / 2 / 5) * 5;
-                        setLeftMl(half);
-                        setRightMl(Math.max(0, amountMl - half));
+                        setLeftValue(half);
+                        setRightValue(Math.max(0, amountMl - half));
                       } else {
-                        setAmountMl(leftMl + rightMl);
+                        setAmountValue(leftMl + rightMl);
                       }
                       setSplitSides(!splitSides);
                     }}
@@ -424,8 +473,22 @@ export const QuickLogSheet: React.FC<Props> = ({
               {type === 'pump' && splitSides ? (
                 <div className="grid grid-cols-2 gap-3">
                   {[
-                    { label: 'Ngực trái (ml)', val: leftMl, set: setLeftMl },
-                    { label: 'Ngực phải (ml)', val: rightMl, set: setRightMl },
+                    {
+                      label: 'Ngực trái (ml)',
+                      val: leftMl,
+                      draft: leftDraft,
+                      setVal: setLeftValue,
+                      setDraft: setLeftDraft,
+                      setNum: setLeftMl,
+                    },
+                    {
+                      label: 'Ngực phải (ml)',
+                      val: rightMl,
+                      draft: rightDraft,
+                      setVal: setRightValue,
+                      setDraft: setRightDraft,
+                      setNum: setRightMl,
+                    },
                   ].map((s) => (
                     <div
                       key={s.label}
@@ -435,26 +498,35 @@ export const QuickLogSheet: React.FC<Props> = ({
                       <div className="flex items-center justify-between gap-2">
                         <button
                           type="button"
-                          onClick={() => s.set(Math.max(0, s.val - 10))}
+                          onClick={() => s.setVal(s.val - 10)}
                           className="min-h-[40px] min-w-[40px] rounded-xl bg-[var(--surface)] border border-[var(--border)] flex items-center justify-center"
                           aria-label="Giảm 10ml"
                         >
                           <Minus className="w-4 h-4" />
                         </button>
                         <input
-                          type="number"
+                          type="text"
                           inputMode="numeric"
-                          min={0}
-                          max={MAX_SIDE_ML}
-                          value={s.val}
-                          onChange={(e) =>
-                            s.set(Math.max(0, Math.min(MAX_SIDE_ML, parseInt(e.target.value || '0', 10))))
-                          }
+                          pattern="[0-9]*"
+                          value={s.draft}
+                          onChange={(e) => {
+                            const nextDraft = sanitizeNumericDraft(e.target.value);
+                            s.setDraft(nextDraft);
+                            if (nextDraft === '') {
+                              s.setNum(0);
+                            } else {
+                              s.setNum(parseClampedInt(nextDraft, 0, MAX_SIDE_ML, 0));
+                            }
+                          }}
+                          onBlur={() => {
+                            const clamped = parseClampedInt(s.draft, 0, MAX_SIDE_ML, 0);
+                            s.setVal(clamped);
+                          }}
                           className="w-16 text-center font-mono-num text-xl font-bold bg-transparent text-[var(--foreground)]"
                         />
                         <button
                           type="button"
-                          onClick={() => s.set(Math.min(MAX_SIDE_ML, s.val + 10))}
+                          onClick={() => s.setVal(s.val + 10)}
                           className="min-h-[40px] min-w-[40px] rounded-xl bg-[var(--surface)] border border-[var(--border)] flex items-center justify-center"
                           aria-label="Tăng 10ml"
                         >
@@ -475,7 +547,7 @@ export const QuickLogSheet: React.FC<Props> = ({
                   <div className="flex items-center justify-center gap-3 py-0.5">
                     <button
                       type="button"
-                      onClick={() => setAmountMl((v) => Math.max(0, v - 10))}
+                      onClick={() => setAmountValue(amountMl - 10)}
                       className="min-h-[44px] min-w-[44px] rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-center hover:opacity-90 active:scale-95 transition"
                       aria-label="Giảm 10 ml"
                     >
@@ -483,16 +555,23 @@ export const QuickLogSheet: React.FC<Props> = ({
                     </button>
                     <div className="flex items-baseline gap-1 min-w-[110px] justify-center">
                       <input
-                        type="number"
+                        type="text"
                         inputMode="numeric"
-                        min={0}
-                        max={MAX_AMOUNT_ML}
-                        value={amountMl}
-                        onChange={(e) =>
-                          setAmountMl(
-                            Math.max(0, Math.min(MAX_AMOUNT_ML, parseInt(e.target.value || '0', 10)))
-                          )
-                        }
+                        pattern="[0-9]*"
+                        value={amountDraft}
+                        onChange={(e) => {
+                          const nextDraft = sanitizeNumericDraft(e.target.value);
+                          setAmountDraft(nextDraft);
+                          if (nextDraft === '') {
+                            setAmountMl(0);
+                          } else {
+                            setAmountMl(parseClampedInt(nextDraft, 0, MAX_AMOUNT_ML, 0));
+                          }
+                        }}
+                        onBlur={() => {
+                          const clamped = parseClampedInt(amountDraft, 0, MAX_AMOUNT_ML, 0);
+                          setAmountValue(clamped);
+                        }}
                         aria-label="Lượng sữa ml"
                         className="w-20 text-center font-mono-num text-3xl font-semibold bg-transparent text-[var(--foreground)]"
                       />
@@ -500,7 +579,7 @@ export const QuickLogSheet: React.FC<Props> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={() => setAmountMl((v) => Math.min(MAX_AMOUNT_ML, v + 10))}
+                      onClick={() => setAmountValue(amountMl + 10)}
                       className="min-h-[44px] min-w-[44px] rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-center hover:opacity-90 active:scale-95 transition"
                       aria-label="Tăng 10 ml"
                     >
@@ -512,7 +591,7 @@ export const QuickLogSheet: React.FC<Props> = ({
                       <button
                         key={ml}
                         type="button"
-                        onClick={() => setAmountMl(ml)}
+                        onClick={() => setAmountValue(ml)}
                         className={`min-h-[40px] rounded-xl font-mono-num text-xs sm:text-sm font-semibold border transition ${
                           amountMl === ml
                             ? type === 'pump'
@@ -525,6 +604,11 @@ export const QuickLogSheet: React.FC<Props> = ({
                       </button>
                     ))}
                   </div>
+                  {type === 'pump' && effectiveTotalMl === 0 && (
+                    <p className="text-center text-xs text-[var(--warning)] leading-snug">
+                      Để 0 ml nếu chưa đo — app sẽ nhắc điền bổ sung khi lấy túi ra dùng.
+                    </p>
+                  )}
                 </>
               )}
             </div>
@@ -714,9 +798,13 @@ export const QuickLogSheet: React.FC<Props> = ({
                             }`}
                           >
                             <span className="truncate">
-                              <strong className="font-mono-num text-[var(--foreground)]">
-                                {bag.volumeMl} ml
-                              </strong>
+                              {bag.volumeMl === 0 ? (
+                                <strong className="text-[var(--warning)]">Chưa ghi ml</strong>
+                              ) : (
+                                <strong className="font-mono-num text-[var(--foreground)]">
+                                  {bag.volumeMl} ml
+                                </strong>
+                              )}
                               <span className="text-[var(--muted)]">
                                 {' '}
                                 · {formatDateTimeShortVi(bag.pumpedAt)}

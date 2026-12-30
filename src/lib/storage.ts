@@ -1,8 +1,9 @@
-import type { ActiveDirectTimer, ThemeMode } from './types';
+import type { ActiveDirectTimer, FamilyDoc, ThemeMode } from './types';
 import { DEFAULT_NIGHT_END_HOUR, DEFAULT_NIGHT_START_HOUR } from './constants';
 
 const KEYS = {
   familyId: 'giotsua_family_id',
+  familyCache: 'giotsua_family_cache',
   themeMode: 'giotsua_theme_mode',
   nightStart: 'giotsua_night_start',
   nightEnd: 'giotsua_night_end',
@@ -46,6 +47,59 @@ export function saveFamilyId(familyId: string): void {
 
 export function clearFamilyId(): void {
   safeRemove(KEYS.familyId);
+  safeRemove(KEYS.familyCache);
+}
+
+export function getCachedFamily(expectedFamilyId: string): FamilyDoc | null {
+  if (!expectedFamilyId) return null;
+  const raw = safeGet(KEYS.familyCache);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<FamilyDoc>;
+    if (
+      parsed &&
+      parsed.familyId === expectedFamilyId &&
+      typeof parsed.babyName === 'string' &&
+      typeof parsed.birthDate === 'string' &&
+      typeof parsed.nightStartHour === 'number' &&
+      typeof parsed.nightEndHour === 'number' &&
+      Array.isArray(parsed.caregivers) &&
+      parsed.caregivers.length > 0 &&
+      parsed.monthlyOverrides &&
+      typeof parsed.monthlyOverrides === 'object'
+    ) {
+      return {
+        familyId: parsed.familyId,
+        babyName: parsed.babyName,
+        birthDate: parsed.birthDate,
+        nightStartHour: parsed.nightStartHour,
+        nightEndHour: parsed.nightEndHour,
+        caregivers: parsed.caregivers,
+        monthlyOverrides: parsed.monthlyOverrides,
+      };
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+  return null;
+}
+
+export function saveCachedFamily(family: FamilyDoc): void {
+  const plain: FamilyDoc = {
+    familyId: family.familyId,
+    babyName: family.babyName,
+    birthDate: family.birthDate,
+    nightStartHour: family.nightStartHour,
+    nightEndHour: family.nightEndHour,
+    caregivers: family.caregivers,
+    monthlyOverrides: family.monthlyOverrides || {},
+  };
+  safeSet(KEYS.familyCache, JSON.stringify(plain));
+  saveNightHours(family.nightStartHour, family.nightEndHour);
+}
+
+export function clearCachedFamily(): void {
+  safeRemove(KEYS.familyCache);
 }
 
 export function getSavedThemeMode(): ThemeMode {
