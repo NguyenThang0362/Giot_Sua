@@ -407,7 +407,7 @@ function GiotSuaApp() {
       const amtText = payload.amountMl === 0 ? 'cữ hút (chưa ghi ml)' : `hút ${payload.amountMl} ml`;
       showToast(`Đã lưu ${amtText}${stashMsg}`, { tone: 'success' });
     } else if (payload.type === 'feed_direct') {
-      showToast(`Đã lưu bú trực tiếp ${payload.durationMin} phút`, { tone: 'success' });
+      showToast(`Đã lưu ti mẹ trực tiếp ${payload.durationMin} phút`, { tone: 'success' });
     } else {
       const bagMsg = result.consumedBagId ? ' · Đã trừ 1 túi kho' : '';
       showToast(`Đã lưu bé bú ${payload.amountMl} ml${bagMsg}`, { tone: 'success' });

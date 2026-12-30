@@ -285,7 +285,7 @@ export const QuickLogSheet: React.FC<Props> = ({
       return;
     }
     if (type === 'feed_direct' && durationMin <= 0) {
-      setError('Vui lòng chọn số phút bé bú trực tiếp (hoặc dừng bộ đếm giờ).');
+      setError('Vui lòng chọn số phút bé ti mẹ trực tiếp (hoặc dừng bộ đếm giờ).');
       return;
     }
 
@@ -401,7 +401,7 @@ export const QuickLogSheet: React.FC<Props> = ({
                 ? type === 'pump'
                   ? 'Sửa cữ hút sữa'
                   : type === 'feed_direct'
-                  ? 'Sửa cữ bú trực tiếp'
+                  ? 'Sửa cữ ti mẹ trực tiếp'
                   : 'Sửa cữ bé bú bình'
                 : 'Ghi nhanh'}
             </h2>
@@ -419,7 +419,7 @@ export const QuickLogSheet: React.FC<Props> = ({
             <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-[var(--surface-subtle)] mt-3">
               {[
                 { id: 'feed_bottle' as LogType, label: 'Bú bình' },
-                { id: 'feed_direct' as LogType, label: 'Bú trực tiếp' },
+                { id: 'feed_direct' as LogType, label: 'Ti mẹ trực tiếp' },
                 { id: 'pump' as LogType, label: 'Hút sữa' },
               ].map((item) => (
                 <button

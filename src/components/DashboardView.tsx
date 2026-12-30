@@ -115,7 +115,9 @@ export const DashboardView: React.FC<Props> = ({
     let pumpedMl = 0;
     let pumpCount = 0;
     let fedBreastMilkMl = 0;
+    let breastMilkBottleCount = 0;
     let fedFormulaMl = 0;
+    let formulaCount = 0;
     let bottleCount = 0;
     let directCount = 0;
     let directMin = 0;
@@ -129,8 +131,10 @@ export const DashboardView: React.FC<Props> = ({
         bottleCount += 1;
         if (log.milkSource === 'formula') {
           fedFormulaMl += log.amountMl;
+          formulaCount += 1;
         } else {
           fedBreastMilkMl += log.amountMl;
+          breastMilkBottleCount += 1;
         }
       } else if (log.type === 'feed_direct') {
         directCount += 1;
@@ -153,7 +157,9 @@ export const DashboardView: React.FC<Props> = ({
       pumpedMl,
       pumpCount,
       fedBreastMilkMl,
+      breastMilkBottleCount,
       fedFormulaMl,
+      formulaCount,
       totalBottleMl,
       bottleCount,
       directCount,
@@ -552,29 +558,23 @@ export const DashboardView: React.FC<Props> = ({
             </div>
 
             <div>
-              <p className="text-[11px] text-[var(--muted)]">Bú sữa mẹ</p>
+              <p className="text-[11px] text-[var(--muted)]">Sữa mẹ (bình)</p>
               <p className="font-mono-num text-lg sm:text-2xl font-semibold text-[var(--primary)] mt-0.5">
                 {balance.fedBreastMilkMl}
                 <span className="text-[11px] font-normal text-[var(--muted)] ml-0.5">ml</span>
               </p>
-              <p className="text-[11px] text-[var(--muted)]">{balance.bottleCount} cữ bình</p>
+              <p className="text-[11px] text-[var(--muted)]">
+                {balance.breastMilkBottleCount} cữ bình
+              </p>
             </div>
 
             <div>
-              <p className="text-[11px] text-[var(--muted)]">
-                {balance.netBreastMilkMl >= 0 ? 'Đang thừa' : 'Đang thiếu'}
-              </p>
-              <p
-                className={`font-mono-num text-lg sm:text-2xl font-semibold mt-0.5 ${
-                  balance.netBreastMilkMl >= 0
-                    ? 'text-[var(--success)]'
-                    : 'text-[var(--warning)]'
-                }`}
-              >
-                {balance.netBreastMilkMl > 0 ? `+${balance.netBreastMilkMl}` : balance.netBreastMilkMl}
+              <p className="text-[11px] text-[var(--muted)]">Sữa công thức</p>
+              <p className="font-mono-num text-lg sm:text-2xl font-semibold text-[var(--foreground)] mt-0.5">
+                {balance.fedFormulaMl}
                 <span className="text-[11px] font-normal text-[var(--muted)] ml-0.5">ml</span>
               </p>
-              <p className="text-[11px] text-[var(--muted)]">Hút trừ bú</p>
+              <p className="text-[11px] text-[var(--muted)]">{balance.formulaCount} cữ bình</p>
             </div>
           </div>
 
@@ -594,7 +594,10 @@ export const DashboardView: React.FC<Props> = ({
             </div>
             <div className="space-y-1">
               <div className="flex justify-between text-[11px] text-[var(--muted)]">
-                <span>Tổng bé bú bình</span>
+                <span>
+                  Tổng bé bú bình
+                  {balance.bottleCount > 0 ? ` (${balance.bottleCount} cữ)` : ''}
+                </span>
                 <span className="font-mono-num">
                   {balance.totalBottleMl} / {schedule.dailyTargetMl} ml
                 </span>
@@ -608,23 +611,32 @@ export const DashboardView: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Separate honest lines for formula & direct nursing */}
-          <div className="pt-2.5 border-t border-[var(--border)] flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[var(--muted)]">
+          {/* Direct nursing + honest breast-milk balance (only when pumping is logged) */}
+          <div className="pt-2.5 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[var(--muted)]">
             <span>
-              Công thức:{' '}
-              <strong className="font-mono-num text-[var(--foreground)]">
-                {balance.fedFormulaMl} ml
-              </strong>
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Bú trực tiếp:{' '}
+              Ti mẹ trực tiếp:{' '}
               <strong className="font-mono-num text-[var(--foreground)]">
                 {balance.directMin > 0
                   ? `${balance.directCount} cữ · ${balance.directMin}p`
                   : `${balance.directCount} cữ`}
               </strong>
             </span>
+            {balance.pumpedMl > 0 && (
+              <span>
+                Hút trừ sữa mẹ (bình):{' '}
+                <strong
+                  className={`font-mono-num font-semibold ${
+                    balance.netBreastMilkMl >= 0
+                      ? 'text-[var(--success)]'
+                      : 'text-[var(--warning)]'
+                  }`}
+                >
+                  {balance.netBreastMilkMl >= 0
+                    ? `Dư +${balance.netBreastMilkMl} ml`
+                    : `Hụt ${Math.abs(balance.netBreastMilkMl)} ml`}
+                </strong>
+              </span>
+            )}
           </div>
         </div>
 
@@ -745,7 +757,7 @@ export const DashboardView: React.FC<Props> = ({
                         {log.type === 'pump'
                           ? 'Mẹ hút sữa'
                           : log.type === 'feed_direct'
-                          ? `Bú trực tiếp · ${SIDE_LABELS[log.side]}`
+                          ? `Ti mẹ trực tiếp · ${SIDE_LABELS[log.side]}`
                           : `Bé bú bình · ${SOURCE_LABELS[log.milkSource]}`}
                       </p>
                       <p className="text-[11px] text-[var(--muted)] mt-0.5 truncate">

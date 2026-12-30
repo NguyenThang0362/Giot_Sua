@@ -138,7 +138,7 @@ export const HistoryView: React.FC<Props> = ({
   return (
     <div className="space-y-4 pb-6">
       <div>
-        <h1 className="font-display text-xl font-bold tracking-tight">Lịch sử &amp; 7 ngày</h1>
+        <h1 className="font-display text-xl font-bold tracking-tight">Lịch sử</h1>
         <p className="text-xs text-[var(--muted)] mt-0.5">
           Chỉ hiển thị số liệu thật đã ghi — ngày chưa ghi hiển thị 0 ml.
         </p>
@@ -147,7 +147,7 @@ export const HistoryView: React.FC<Props> = ({
       {/* Real 7-day bar chart */}
       <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-display text-base font-bold">Tổng ml 7 ngày gần nhất</h2>
+          <h2 className="font-display text-base font-bold">Hút sữa và bé bú 7 ngày</h2>
           <div className="flex items-center gap-3 text-xs text-[var(--muted)]">
             <span className="flex items-center gap-1.5">
               <span
@@ -168,18 +168,21 @@ export const HistoryView: React.FC<Props> = ({
 
         <div className="h-52 w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={last7DaysData} margin={{ top: 10, right: 8, left: 4, bottom: 0 }}>
+            <BarChart data={last7DaysData} margin={{ top: 10, right: 4, left: 0, bottom: 0 }}>
               <XAxis
                 dataKey="label"
-                tick={{ fontSize: 11, fill: axisColor }}
+                interval={0}
+                minTickGap={0}
+                tick={{ fontSize: 10, fill: axisColor }}
+                tickMargin={6}
                 axisLine={false}
                 tickLine={false}
               />
               <YAxis
-                tick={{ fontSize: 11, fill: axisColor }}
+                tick={{ fontSize: 10.5, fill: axisColor }}
                 axisLine={false}
                 tickLine={false}
-                width={38}
+                width={34}
               />
               <Tooltip
                 cursor={{ fill: isDark ? 'rgba(239,227,210,0.06)' : 'rgba(36,28,22,0.05)' }}
@@ -298,7 +301,7 @@ export const HistoryView: React.FC<Props> = ({
 
           <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--muted)]">Sữa mẹ bú bình</span>
+              <span className="text-[var(--muted)]">Sữa mẹ (bình)</span>
               <strong className="font-mono-num text-[var(--primary)]">
                 {dayTotals.fedMilk} ml
               </strong>
@@ -316,7 +319,7 @@ export const HistoryView: React.FC<Props> = ({
               </strong>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--muted)]">Bú trực tiếp</span>
+              <span className="text-[var(--muted)]">Ti mẹ trực tiếp</span>
               <strong className="font-mono-num text-[var(--foreground)]">
                 {dayTotals.directCount === 0
                   ? '0 cữ'
@@ -378,7 +381,7 @@ export const HistoryView: React.FC<Props> = ({
                         {log.type === 'pump'
                           ? 'Mẹ hút sữa'
                           : log.type === 'feed_direct'
-                          ? `Bú trực tiếp · ${SIDE_LABELS[log.side]}`
+                          ? `Ti mẹ trực tiếp · ${SIDE_LABELS[log.side]}`
                           : `Bé bú bình · ${SOURCE_LABELS[log.milkSource]}`}
                       </p>
                       <p className="text-xs text-[var(--muted)] mt-0.5 truncate">
