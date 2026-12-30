@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { MAX_STASH_ML, MAX_STASH_NOTE_LEN } from '../lib/constants';
 import { parseClampedInt, sanitizeNumericDraft } from '../lib/numberInput';
+import { TimeInput24 } from './TimeInput24';
 import {
   formatDateInputValue,
   formatDateTimeShortVi,
@@ -247,39 +248,49 @@ export const StashView: React.FC<Props> = ({
               Ngăn đông
             </button>
           </div>
-          <div className="grid grid-cols-3 gap-2">
-            <input
-              type="text"
-              inputMode="numeric"
-              pattern="[0-9]*"
-              value={newVolumeDraft}
-              onChange={(e) => {
-                setNewVolumeDraft(sanitizeNumericDraft(e.target.value));
-                if (newVolumeError) setNewVolumeError('');
-              }}
-              onBlur={() => {
-                if (newVolumeDraft.trim() !== '') {
-                  setNewVolumeDraft(
-                    String(parseClampedInt(newVolumeDraft, 0, MAX_STASH_ML, 0))
-                  );
-                }
-              }}
-              placeholder="0 ml"
-              className="min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--background)] font-mono-num text-sm"
-            />
-            <input
-              type="date"
-              value={newDate}
-              max={formatDateInputValue(nowMs)}
-              onChange={(e) => setNewDate(e.target.value)}
-              className="min-h-[44px] px-2.5 rounded-xl border border-[var(--border)] bg-[var(--background)] font-mono-num text-xs"
-            />
-            <input
-              type="time"
-              value={newTime}
-              onChange={(e) => setNewTime(e.target.value)}
-              className="min-h-[44px] px-2.5 rounded-xl border border-[var(--border)] bg-[var(--background)] font-mono-num text-xs"
-            />
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1">
+                <span className="text-[11px] text-[var(--muted)]">Dung tích (ml)</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  value={newVolumeDraft}
+                  onChange={(e) => {
+                    setNewVolumeDraft(sanitizeNumericDraft(e.target.value));
+                    if (newVolumeError) setNewVolumeError('');
+                  }}
+                  onBlur={() => {
+                    if (newVolumeDraft.trim() !== '') {
+                      setNewVolumeDraft(
+                        String(parseClampedInt(newVolumeDraft, 0, MAX_STASH_ML, 0))
+                      );
+                    }
+                  }}
+                  placeholder="0 ml"
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--background)] font-mono-num text-sm text-center"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-[var(--muted)]">Ngày vắt</span>
+                <input
+                  type="date"
+                  value={newDate}
+                  max={formatDateInputValue(nowMs)}
+                  onChange={(e) => setNewDate(e.target.value)}
+                  className="w-full min-h-[44px] px-2.5 rounded-xl border border-[var(--border)] bg-[var(--background)] font-mono-num text-sm text-center"
+                />
+              </label>
+            </div>
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--background)] py-3 px-4 flex justify-center">
+              <TimeInput24
+                value={newTime}
+                onChange={setNewTime}
+                size="md"
+                label="Giờ vắt (nhập trực tiếp 24h)"
+              />
+            </div>
           </div>
           {newVolumeError ? (
             <p className="text-xs text-[var(--danger)]">{newVolumeError}</p>

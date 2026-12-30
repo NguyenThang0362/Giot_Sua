@@ -20,6 +20,7 @@ import {
   PUMP_PRESETS_ML,
 } from '../lib/constants';
 import { parseClampedInt, sanitizeNumericDraft } from '../lib/numberInput';
+import { TimeInput24 } from './TimeInput24';
 import {
   formatDateTimeShortVi,
   formatDateInputValue,
@@ -949,19 +950,19 @@ export const QuickLogSheet: React.FC<Props> = ({
             </div>
 
             {showCustomTime && (
-              <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-2xl border border-[var(--border)] bg-[var(--background)] px-4 py-3.5 flex flex-col items-center gap-3">
+                <TimeInput24
+                  value={timeStr}
+                  onChange={setTimeStr}
+                  size="lg"
+                  label="Nhập trực tiếp giờ (24h)"
+                />
                 <input
                   type="date"
                   value={dateStr}
                   max={formatDateInputValue(nowMs)}
                   onChange={(e) => setDateStr(e.target.value)}
-                  className="min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--background)] font-mono-num text-sm"
-                />
-                <input
-                  type="time"
-                  value={timeStr}
-                  onChange={(e) => setTimeStr(e.target.value)}
-                  className="min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--background)] font-mono-num text-sm"
+                  className="w-full max-w-[200px] min-h-[40px] px-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] font-mono-num text-sm text-center"
                 />
               </div>
             )}
