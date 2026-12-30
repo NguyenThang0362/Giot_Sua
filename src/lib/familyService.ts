@@ -499,22 +499,58 @@ export async function updateCareLog(
     milkSource: MilkSource;
     caregiver: string;
     note: string;
-  }
+  },
+  existingLog?: CareLog | null,
+  allStash?: StashBag[]
 ): Promise<void> {
   const path = `families/${familyId}/logs/${logId}`;
+  const clampedHappenedAt = clampInt(patch.happenedAt, 1577836800001, 4102444799999);
+  const clampedAmountMl = clampInt(patch.amountMl, 0, MAX_AMOUNT_ML);
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'families', familyId, 'logs', logId), {
+    happenedAt: clampedHappenedAt,
+    amountMl: clampedAmountMl,
+    leftMl: clampInt(patch.leftMl, 0, MAX_SIDE_ML),
+    rightMl: clampInt(patch.rightMl, 0, MAX_SIDE_ML),
+    durationMin: clampInt(patch.durationMin, 0, MAX_DURATION_MIN),
+    side: patch.side,
+    milkSource: patch.milkSource,
+    caregiver: safeStr(patch.caregiver, MAX_CAREGIVER_LEN) || 'Mẹ',
+    note: safeStr(patch.note, MAX_LOG_NOTE_LEN),
+    updatedAt: serverTimestamp(),
+  });
+
+  if (existingLog?.stashBagId && allStash) {
+    const linked = allStash.find((b) => b.id === existingLog.stashBagId);
+    if (linked) {
+      const bagRef = doc(db, 'families', familyId, 'stash', linked.id);
+      if (
+        existingLog.type === 'pump' &&
+        linked.status === 'available' &&
+        linked.sourceLogId === logId
+      ) {
+        batch.update(bagRef, {
+          volumeMl: clampInt(clampedAmountMl, 0, MAX_STASH_ML),
+          pumpedAt: clampedHappenedAt,
+          updatedAt: serverTimestamp(),
+        });
+      } else if (
+        existingLog.type === 'feed_bottle' &&
+        linked.status === 'used' &&
+        linked.usedLogId === logId &&
+        clampedAmountMl > 0
+      ) {
+        batch.update(bagRef, {
+          volumeMl: clampInt(clampedAmountMl, 0, MAX_STASH_ML),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+  }
+
   try {
-    await updateDoc(doc(db, 'families', familyId, 'logs', logId), {
-      happenedAt: clampInt(patch.happenedAt, 1577836800001, 4102444799999),
-      amountMl: clampInt(patch.amountMl, 0, MAX_AMOUNT_ML),
-      leftMl: clampInt(patch.leftMl, 0, MAX_SIDE_ML),
-      rightMl: clampInt(patch.rightMl, 0, MAX_SIDE_ML),
-      durationMin: clampInt(patch.durationMin, 0, MAX_DURATION_MIN),
-      side: patch.side,
-      milkSource: patch.milkSource,
-      caregiver: safeStr(patch.caregiver, MAX_CAREGIVER_LEN) || 'Mẹ',
-      note: safeStr(patch.note, MAX_LOG_NOTE_LEN),
-      updatedAt: serverTimestamp(),
-    });
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

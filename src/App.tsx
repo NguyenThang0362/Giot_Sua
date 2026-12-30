@@ -83,6 +83,8 @@ function GiotSuaApp() {
   });
   const [syncPending, setSyncPending] = useState(false);
   const [fatalError, setFatalError] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncRetryKey, setSyncRetryKey] = useState(0);
 
   const [tab, setTab] = useState<AppTab>('dashboard');
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -93,12 +95,28 @@ function GiotSuaApp() {
   );
 
   // Lifted filter states so swiping back restores exact sub-view context
+  const todayKey = getDayKey(nowMs);
+  const prevTodayRef = useRef<string>(todayKey);
   const [historyFilterType, setHistoryFilterType] = useState<'all' | 'feed' | 'pump'>('all');
-  const [historySelectedDay, setHistorySelectedDay] = useState<string>(() => getDayKey(nowMs));
+  const [historySelectedDay, setHistorySelectedDay] = useState<string>(todayKey);
   const [stashFilter, setStashFilter] = useState<'chilled' | 'frozen'>('chilled');
+
+  // Auto-advance History selected day across midnight when viewing the previous default day
+  useEffect(() => {
+    const prevToday = prevTodayRef.current;
+    if (todayKey !== prevToday) {
+      setHistorySelectedDay((cur) => (cur === prevToday ? todayKey : cur));
+      prevTodayRef.current = todayKey;
+    }
+  }, [todayKey]);
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
   const mainRef = useRef<HTMLElement | null>(null);
   const currentTabRef = useRef<AppTab>('dashboard');
   currentTabRef.current = tab;
@@ -254,6 +272,7 @@ function GiotSuaApp() {
       setLoadingFamily(true);
     }
     setFatalError(null);
+    setSyncError(null);
     let logsPending = false;
     let stashPending = false;
 
@@ -276,10 +295,11 @@ function GiotSuaApp() {
         saveCachedFamily(docData);
         setLoadingFamily(false);
         setFatalError(null);
+        setSyncError(null);
       },
-      (err) => {
+      () => {
         setLoadingFamily(false);
-        setFatalError(err.message);
+        setSyncError('Tạm mất kết nối đồng bộ. Dữ liệu trên máy vẫn được giữ nguyên.');
       }
     );
 
@@ -289,8 +309,9 @@ function GiotSuaApp() {
         setLogs(items);
         logsPending = pending;
         setSyncPending(logsPending || stashPending);
+        setSyncError(null);
       },
-      (err) => setFatalError(err.message),
+      () => setSyncError('Không thể cập nhật danh sách cữ lúc này. Bạn có thể thử lại.'),
       500
     );
 
@@ -300,8 +321,9 @@ function GiotSuaApp() {
         setStash(items);
         stashPending = pending;
         setSyncPending(logsPending || stashPending);
+        setSyncError(null);
       },
-      (err) => setFatalError(err.message),
+      () => setSyncError('Không thể cập nhật kho sữa lúc này. Bạn có thể thử lại.'),
       200
     );
 
@@ -310,12 +332,7 @@ function GiotSuaApp() {
       unsubLogs();
       unsubStash();
     };
-  }, [familyId]);
-
-  // Surface Firestore fatal errors through ErrorBoundary
-  if (fatalError && !fatalError.includes('Không tìm thấy dữ liệu')) {
-    throw new Error(fatalError);
-  }
+  }, [familyId, syncRetryKey]);
 
   const handleEnterFamily = (docData: FamilyDoc) => {
     saveFamilyId(docData.familyId);
@@ -422,7 +439,7 @@ function GiotSuaApp() {
     }
   ) => {
     if (!familyId) return;
-    await updateCareLog(familyId, logId, payload);
+    await updateCareLog(familyId, logId, payload, editingLog, stash);
     showToast('Đã cập nhật bản ghi', { tone: 'success' });
   };
 
@@ -659,6 +676,22 @@ function GiotSuaApp() {
       {/* Independent Scrollable Main Content */}
       <main ref={mainRef} className="flex-1 min-h-0 w-full overflow-y-auto overscroll-y-contain">
         <div className="w-full max-w-6xl mx-auto px-3.5 sm:px-6 pt-3.5 pb-6 lg:pb-12">
+        {syncError && (
+          <div className="mb-3 rounded-2xl border border-[var(--warning)]/40 bg-[var(--warning-soft)] px-4 py-2.5 flex items-center justify-between gap-3">
+            <p className="text-xs text-[var(--warning)] leading-snug">{syncError}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setSyncError(null);
+                setSyncRetryKey((k) => k + 1);
+              }}
+              className="min-h-[34px] px-3 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-xs font-semibold text-[var(--foreground)] whitespace-nowrap shrink-0"
+            >
+              Thử lại
+            </button>
+          </div>
+        )}
+
         {/* Desktop quick-log toolbar */}
         <div className="hidden lg:flex items-center justify-end gap-3 mb-5">
           <button
@@ -730,7 +763,6 @@ function GiotSuaApp() {
             themeMode={themeMode}
             onChangeTheme={setThemeMode}
             buildId={autoUpdate.buildId}
-            buildTime={autoUpdate.buildTime}
             checkingUpdate={autoUpdate.checking}
             updatePending={autoUpdate.updatePending}
             lastCheckedAt={autoUpdate.lastCheckedAt}

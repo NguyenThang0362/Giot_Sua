@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Snowflake,
@@ -59,12 +59,21 @@ export const StashView: React.FC<Props> = ({
   const [newNote, setNewNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const confirmTimerRef = useRef<number | null>(null);
+  const [actionError, setActionError] = useState('');
+  const [modalSaving, setModalSaving] = useState(false);
   const [useDialogBag, setUseDialogBag] = useState<StashBag | null>(null);
   const [useVolumeDraft, setUseVolumeDraft] = useState('');
   const [useVolumeError, setUseVolumeError] = useState('');
   const [editVolumeBag, setEditVolumeBag] = useState<StashBag | null>(null);
   const [editVolumeDraft, setEditVolumeDraft] = useState('');
   const [editVolumeError, setEditVolumeError] = useState('');
+
+  useEffect(() => {
+    return () => {
+      if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
+    };
+  }, []);
 
   useOverlayBackClose(showAdd, () => setShowAdd(false), 'stash-add');
   useOverlayBackClose(Boolean(editVolumeBag), () => setEditVolumeBag(null), 'stash-edit-vol');
@@ -125,6 +134,11 @@ export const StashView: React.FC<Props> = ({
           ).getTime()
         : nowMs;
 
+    if (pumpedAt > nowMs + 10 * 60 * 1000) {
+      setNewVolumeError('Mốc giờ vắt không thể ở tương lai.');
+      return;
+    }
+
     setSubmitting(true);
     try {
       await onAddBag({
@@ -135,6 +149,12 @@ export const StashView: React.FC<Props> = ({
       });
       setFilter(newStorage);
       setShowAdd(false);
+    } catch (err) {
+      setNewVolumeError(
+        err instanceof Error && !err.message.startsWith('{')
+          ? err.message
+          : 'Không thể lưu túi sữa. Vui lòng thử lại.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -270,11 +290,9 @@ export const StashView: React.FC<Props> = ({
                     if (newVolumeError) setNewVolumeError('');
                   }}
                   onBlur={() => {
-                    if (newVolumeDraft.trim() !== '') {
-                      setNewVolumeDraft(
-                        String(parseClampedInt(newVolumeDraft, 0, MAX_STASH_ML, 0))
-                      );
-                    }
+                    setNewVolumeDraft(
+                      String(parseClampedInt(newVolumeDraft, 0, MAX_STASH_ML, 0))
+                    );
                   }}
                   placeholder="0 ml"
                   className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--background)] font-mono-num text-sm text-center"
@@ -324,6 +342,12 @@ export const StashView: React.FC<Props> = ({
             {submitting ? 'Đang thêm...' : 'Lưu túi sữa'}
           </button>
         </form>
+      )}
+
+      {actionError && (
+        <p className="text-xs text-[var(--danger)] bg-[var(--danger-soft)] rounded-2xl px-4 py-2.5">
+          {actionError}
+        </p>
       )}
 
       {/* Bags List */}
@@ -412,7 +436,14 @@ export const StashView: React.FC<Props> = ({
                     {bag.storage === 'frozen' && (
                       <button
                         type="button"
-                        onClick={() => void onThawBag(bag)}
+                        onClick={async () => {
+                          setActionError('');
+                          try {
+                            await onThawBag(bag);
+                          } catch {
+                            setActionError('Không thể chuyển ngăn mát. Vui lòng thử lại.');
+                          }
+                        }}
                         className="min-h-[40px] px-3 rounded-xl border border-[var(--border)] bg-[var(--background)] text-xs font-semibold text-[var(--foreground)] flex items-center gap-1.5 hover:bg-[var(--surface-subtle)] whitespace-nowrap"
                       >
                         <ArrowDownToLine className="w-3.5 h-3.5 text-[var(--primary)]" />
@@ -433,13 +464,20 @@ export const StashView: React.FC<Props> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={async () => {
                         if (confirmDel) {
-                          void onDeleteBag(bag);
+                          setActionError('');
                           setConfirmDeleteId(null);
+                          if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
+                          try {
+                            await onDeleteBag(bag);
+                          } catch {
+                            setActionError('Không thể xóa túi sữa. Vui lòng thử lại.');
+                          }
                         } else {
                           setConfirmDeleteId(bag.id);
-                          window.setTimeout(
+                          if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
+                          confirmTimerRef.current = window.setTimeout(
                             () => setConfirmDeleteId((cur) => (cur === bag.id ? null : cur)),
                             4000
                           );
@@ -484,8 +522,16 @@ export const StashView: React.FC<Props> = ({
                 return;
               }
               const target = editVolumeBag;
-              setEditVolumeBag(null);
-              await onUpdateBagVolume(target, parsed);
+              setModalSaving(true);
+              setEditVolumeError('');
+              try {
+                await onUpdateBagVolume(target, parsed);
+                setEditVolumeBag(null);
+              } catch {
+                setEditVolumeError('Không thể cập nhật lượng sữa. Vui lòng thử lại.');
+              } finally {
+                setModalSaving(false);
+              }
             }}
             className="w-full max-w-sm rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4 animate-sheet-up"
           >
@@ -518,9 +564,10 @@ export const StashView: React.FC<Props> = ({
             <div className="space-y-2">
               <button
                 type="submit"
-                className="w-full min-h-[48px] rounded-2xl bg-[var(--primary)] text-[#FFF9F2] text-sm font-semibold"
+                disabled={modalSaving}
+                className="w-full min-h-[48px] rounded-2xl bg-[var(--primary)] text-[#FFF9F2] text-sm font-semibold disabled:opacity-60"
               >
-                Lưu lượng ml
+                {modalSaving ? 'Đang lưu...' : 'Lưu lượng ml'}
               </button>
               <button
                 type="button"
@@ -580,6 +627,7 @@ export const StashView: React.FC<Props> = ({
             <div className="space-y-2">
               <button
                 type="button"
+                disabled={modalSaving}
                 onClick={async () => {
                   const target = useDialogBag;
                   const finalMl =
@@ -590,25 +638,42 @@ export const StashView: React.FC<Props> = ({
                     setUseVolumeError('Nhập số ml bé bú để ghi cữ (lớn hơn 0 ml).');
                     return;
                   }
-                  setUseDialogBag(null);
-                  await onUseBag(target, true, finalMl);
+                  setModalSaving(true);
+                  setUseVolumeError('');
+                  try {
+                    await onUseBag(target, true, finalMl);
+                    setUseDialogBag(null);
+                  } catch {
+                    setUseVolumeError('Không thể cập nhật túi sữa. Vui lòng thử lại.');
+                  } finally {
+                    setModalSaving(false);
+                  }
                 }}
-                className="w-full min-h-[48px] rounded-2xl bg-[var(--primary)] text-[#FFF9F2] text-sm font-semibold"
+                className="w-full min-h-[48px] rounded-2xl bg-[var(--primary)] text-[#FFF9F2] text-sm font-semibold disabled:opacity-60"
               >
-                Trừ kho &amp; ghi cữ bé bú
+                {modalSaving ? 'Đang lưu...' : 'Trừ kho & ghi cữ bé bú'}
               </button>
               <button
                 type="button"
+                disabled={modalSaving}
                 onClick={async () => {
                   const target = useDialogBag;
                   const finalMl =
                     target.volumeMl > 0
                       ? target.volumeMl
                       : parseClampedInt(useVolumeDraft, 0, MAX_STASH_ML, 0);
-                  setUseDialogBag(null);
-                  await onUseBag(target, false, finalMl);
+                  setModalSaving(true);
+                  setUseVolumeError('');
+                  try {
+                    await onUseBag(target, false, finalMl);
+                    setUseDialogBag(null);
+                  } catch {
+                    setUseVolumeError('Không thể cập nhật túi sữa. Vui lòng thử lại.');
+                  } finally {
+                    setModalSaving(false);
+                  }
                 }}
-                className="w-full min-h-[48px] rounded-2xl border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--foreground)] text-sm font-semibold"
+                className="w-full min-h-[48px] rounded-2xl border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--foreground)] text-sm font-semibold disabled:opacity-60"
               >
                 Chỉ đánh dấu đã dùng
               </button>

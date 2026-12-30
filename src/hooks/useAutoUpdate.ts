@@ -26,13 +26,14 @@ export function useAutoUpdate({ isBusy }: UseAutoUpdateOptions) {
       setUpdatePending(true);
       return;
     }
-    const marker = targetBuildId || pendingBuildIdRef.current || 'sw-update';
-    if (getLastReloadBuildId() === marker) {
-      // Prevent infinite reload loops on the same build ID
-      setUpdatePending(false);
-      return;
+    if (targetBuildId) {
+      if (getLastReloadBuildId() === targetBuildId) {
+        // Prevent infinite reload loops on the same build ID
+        setUpdatePending(false);
+        return;
+      }
+      setLastReloadBuildId(targetBuildId);
     }
-    setLastReloadBuildId(marker);
     window.location.reload();
   }, []);
 
@@ -75,13 +76,18 @@ export function useAutoUpdate({ isBusy }: UseAutoUpdateOptions) {
   useEffect(() => {
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
 
+    let hadController = Boolean(navigator.serviceWorker.controller);
     let controllerChangedHandled = false;
     const onControllerChange = () => {
+      if (!hadController) {
+        hadController = true;
+        return;
+      }
       if (controllerChangedHandled) return;
       controllerChangedHandled = true;
       setUpdatePending(true);
       if (!isBusyRef.current) {
-        performSafeReload(pendingBuildIdRef.current || 'sw-controller');
+        performSafeReload(pendingBuildIdRef.current || undefined);
       }
     };
 
@@ -99,7 +105,7 @@ export function useAutoUpdate({ isBusy }: UseAutoUpdateOptions) {
         onNeedRefresh() {
           setUpdatePending(true);
           if (!isBusyRef.current) {
-            performSafeReload(pendingBuildIdRef.current || 'sw-refresh');
+            performSafeReload(pendingBuildIdRef.current || undefined);
           }
         },
       });
@@ -163,6 +169,6 @@ export function useAutoUpdate({ isBusy }: UseAutoUpdateOptions) {
     checking,
     lastCheckedAt,
     checkForNewVersion,
-    applyUpdateNow: () => performSafeReload(pendingBuildIdRef.current || 'manual'),
+    applyUpdateNow: () => performSafeReload(pendingBuildIdRef.current || undefined),
   };
 }

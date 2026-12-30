@@ -243,19 +243,24 @@ export const HistoryView: React.FC<Props> = ({
             Tất cả
           </button>
           <label
-            className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold border transition whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+            className={`relative min-h-[40px] px-3 rounded-xl text-xs font-semibold border transition whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
               selectedDay && !isSelectedInQuick7
                 ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
                 : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]'
             }`}
           >
             <Calendar className="w-3.5 h-3.5 shrink-0" />
+            <span className="font-mono-num">
+              {selectedDay && !isSelectedInQuick7
+                ? `${selectedDay.slice(8, 10)}/${selectedDay.slice(5, 7)}/${selectedDay.slice(0, 4)}`
+                : 'Chọn ngày...'}
+            </span>
             <input
               type="date"
               value={selectedDay}
               onChange={(e) => setSelectedDay(e.target.value)}
               aria-label="Chọn ngày khác"
-              className="bg-transparent text-xs font-semibold font-mono-num focus:outline-none w-[112px] cursor-pointer"
+              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
             />
           </label>
         </div>

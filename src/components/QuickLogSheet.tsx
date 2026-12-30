@@ -17,6 +17,7 @@ import {
   MAX_DURATION_MIN,
   MAX_LOG_NOTE_LEN,
   MAX_SIDE_ML,
+  MAX_STASH_ML,
   PUMP_PRESETS_ML,
 } from '../lib/constants';
 import { parseClampedInt, sanitizeNumericDraft } from '../lib/numberInput';
@@ -289,9 +290,10 @@ export const QuickLogSheet: React.FC<Props> = ({
       return;
     }
 
-    const happenedAt = showCustomTime
-      ? combineDateAndTime(dateStr, timeStr, nowMs)
-      : combineDateAndTime(dateStr, timeStr, nowMs);
+    const happenedAt =
+      showCustomTime || isEditing
+        ? combineDateAndTime(dateStr, timeStr, nowMs)
+        : Date.now();
 
     if (happenedAt > nowMs + 10 * 60 * 1000) {
       setError('Mốc giờ không thể ở tương lai.');
@@ -333,7 +335,7 @@ export const QuickLogSheet: React.FC<Props> = ({
           }
           const targetBag = stash.find((b) => b.id === selectedBagId);
           if (targetBag && targetBag.volumeMl === 0 && effectiveTotalMl > 0) {
-            return Math.min(MAX_AMOUNT_ML, Math.round(effectiveTotalMl));
+            return Math.min(MAX_STASH_ML, Math.round(effectiveTotalMl));
           }
           return undefined;
         })(),

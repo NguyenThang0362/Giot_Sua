@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Copy,
   Check,
@@ -29,7 +29,6 @@ interface Props {
   themeMode: ThemeMode;
   onChangeTheme: (mode: ThemeMode) => void;
   buildId: string;
-  buildTime: string;
   checkingUpdate: boolean;
   updatePending: boolean;
   lastCheckedAt: number | null;
@@ -77,6 +76,8 @@ export const SettingsView: React.FC<Props> = ({
   const [nightStartDraft, setNightStartDraft] = useState(String(family.nightStartHour));
   const [nightEndDraft, setNightEndDraft] = useState(String(family.nightEndHour));
   const [profileSaving, setProfileSaving] = useState(false);
+  const [profileError, setProfileError] = useState('');
+  const profileDirtyRef = useRef(false);
 
   const [dailyTargetDraft, setDailyTargetDraft] = useState(String(schedule.dailyTargetMl));
   const [feedDayDraft, setFeedDayDraft] = useState(String(schedule.feedDayIntervalMin));
@@ -84,11 +85,22 @@ export const SettingsView: React.FC<Props> = ({
   const [pumpDayDraft, setPumpDayDraft] = useState(String(schedule.pumpDayIntervalMin));
   const [pumpNightDraft, setPumpNightDraft] = useState(String(schedule.pumpNightIntervalMin));
   const [schedSaving, setSchedSaving] = useState(false);
+  const [schedError, setSchedError] = useState('');
+  const schedDirtyRef = useRef(false);
 
   const [newCaregiver, setNewCaregiver] = useState('');
+  const [caregiverError, setCaregiverError] = useState('');
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const confirmLeaveTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    return () => {
+      if (confirmLeaveTimerRef.current) window.clearTimeout(confirmLeaveTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (profileDirtyRef.current) return;
     setBabyName(family.babyName);
     setBirthDate(family.birthDate);
     setNightStartDraft(String(family.nightStartHour));
@@ -96,6 +108,7 @@ export const SettingsView: React.FC<Props> = ({
   }, [family.babyName, family.birthDate, family.nightStartHour, family.nightEndHour]);
 
   useEffect(() => {
+    if (schedDirtyRef.current) return;
     setDailyTargetDraft(String(schedule.dailyTargetMl));
     setFeedDayDraft(String(schedule.feedDayIntervalMin));
     setFeedNightDraft(String(schedule.feedNightIntervalMin));
@@ -113,19 +126,42 @@ export const SettingsView: React.FC<Props> = ({
   const displayedNightEnd = parseClampedInt(nightEndDraft, 0, 23, family.nightEndHour);
 
   const handleCopyCode = async () => {
+    let ok = false;
     try {
       await navigator.clipboard.writeText(family.familyId);
+      ok = true;
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = family.familyId;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        ok = document.execCommand('copy');
+      } catch {
+        ok = false;
+      }
+      document.body.removeChild(textarea);
+    }
+    if (ok) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Fallback ignored
     }
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!babyName.trim()) return;
-    if (birthDate > formatDateInputValue(nowMs)) return;
+    setProfileError('');
+    if (!babyName.trim()) {
+      setProfileError('Vui lòng nhập tên gọi ở nhà của bé.');
+      return;
+    }
+    if (!birthDate || birthDate > formatDateInputValue(nowMs)) {
+      setProfileError('Ngày sinh không thể ở tương lai.');
+      return;
+    }
     const nextNightStart = parseClampedInt(nightStartDraft, 0, 23, family.nightStartHour);
     const nextNightEnd = parseClampedInt(nightEndDraft, 0, 23, family.nightEndHour);
     setNightStartDraft(String(nextNightStart));
@@ -138,6 +174,9 @@ export const SettingsView: React.FC<Props> = ({
         nightStartHour: nextNightStart,
         nightEndHour: nextNightEnd,
       });
+      profileDirtyRef.current = false;
+    } catch {
+      setProfileError('Không thể lưu thông tin bé. Vui lòng thử lại.');
     } finally {
       setProfileSaving(false);
     }
@@ -145,6 +184,7 @@ export const SettingsView: React.FC<Props> = ({
 
   const handleSaveSchedule = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSchedError('');
     const nextDailyTarget = parseClampedInt(
       dailyTargetDraft,
       100,
@@ -189,27 +229,40 @@ export const SettingsView: React.FC<Props> = ({
         pumpDayIntervalMin: nextPumpDay,
         pumpNightIntervalMin: nextPumpNight,
       });
+      schedDirtyRef.current = false;
+    } catch {
+      setSchedError('Không thể lưu lịch gợi ý. Vui lòng thử lại.');
     } finally {
       setSchedSaving(false);
     }
   };
 
   const handleAddCaregiver = async () => {
+    setCaregiverError('');
     const clean = newCaregiver.trim().slice(0, MAX_CAREGIVER_LEN);
     if (!clean || family.caregivers.length >= MAX_CAREGIVERS) return;
     if (family.caregivers.includes(clean)) {
       setNewCaregiver('');
       return;
     }
-    await onUpdateProfile({ caregivers: [...family.caregivers, clean] });
-    setNewCaregiver('');
+    try {
+      await onUpdateProfile({ caregivers: [...family.caregivers, clean] });
+      setNewCaregiver('');
+    } catch {
+      setCaregiverError('Không thể thêm người chăm bé. Vui lòng thử lại.');
+    }
   };
 
   const handleRemoveCaregiver = async (name: string) => {
+    setCaregiverError('');
     if (family.caregivers.length <= 1) return;
-    await onUpdateProfile({
-      caregivers: family.caregivers.filter((c) => c !== name),
-    });
+    try {
+      await onUpdateProfile({
+        caregivers: family.caregivers.filter((c) => c !== name),
+      });
+    } catch {
+      setCaregiverError('Không thể xóa người chăm bé. Vui lòng thử lại.');
+    }
   };
 
   return (
@@ -305,7 +358,15 @@ export const SettingsView: React.FC<Props> = ({
           {schedule.source === 'manual' && (
             <button
               type="button"
-              onClick={() => void onClearMonthlyOverride(schedule.monthKey)}
+              onClick={async () => {
+                setSchedError('');
+                try {
+                  await onClearMonthlyOverride(schedule.monthKey);
+                  schedDirtyRef.current = false;
+                } catch {
+                  setSchedError('Không thể khôi phục gợi ý tự động. Vui lòng thử lại.');
+                }
+              }}
               className="min-h-[36px] px-3 rounded-xl border border-[var(--border)] text-xs font-semibold text-[var(--muted)] hover:text-[var(--foreground)] flex items-center gap-1 whitespace-nowrap"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -322,9 +383,15 @@ export const SettingsView: React.FC<Props> = ({
             </p>
             <button
               type="button"
-              onClick={() =>
-                void onSaveMonthlyOverride(schedule.monthKey, schedule.previousOverride!)
-              }
+              onClick={async () => {
+                setSchedError('');
+                try {
+                  await onSaveMonthlyOverride(schedule.monthKey, schedule.previousOverride!);
+                  schedDirtyRef.current = false;
+                } catch {
+                  setSchedError('Không thể giữ lại mức chỉnh tay. Vui lòng thử lại.');
+                }
+              }}
               className="min-h-[36px] px-3 rounded-xl bg-[var(--primary-soft)] text-[var(--primary)] text-xs font-semibold whitespace-nowrap shrink-0"
             >
               Giữ lại
@@ -340,7 +407,10 @@ export const SettingsView: React.FC<Props> = ({
               inputMode="numeric"
               pattern="[0-9]*"
               value={dailyTargetDraft}
-              onChange={(e) => setDailyTargetDraft(sanitizeNumericDraft(e.target.value))}
+              onChange={(e) => {
+                schedDirtyRef.current = true;
+                setDailyTargetDraft(sanitizeNumericDraft(e.target.value));
+              }}
               onBlur={() =>
                 setDailyTargetDraft(
                   String(parseClampedInt(dailyTargetDraft, 100, 3000, schedule.dailyTargetMl))
@@ -356,7 +426,10 @@ export const SettingsView: React.FC<Props> = ({
               inputMode="numeric"
               pattern="[0-9]*"
               value={feedDayDraft}
-              onChange={(e) => setFeedDayDraft(sanitizeNumericDraft(e.target.value))}
+              onChange={(e) => {
+                schedDirtyRef.current = true;
+                setFeedDayDraft(sanitizeNumericDraft(e.target.value));
+              }}
               onBlur={() =>
                 setFeedDayDraft(
                   String(parseClampedInt(feedDayDraft, 30, 600, schedule.feedDayIntervalMin))
@@ -374,7 +447,10 @@ export const SettingsView: React.FC<Props> = ({
               inputMode="numeric"
               pattern="[0-9]*"
               value={feedNightDraft}
-              onChange={(e) => setFeedNightDraft(sanitizeNumericDraft(e.target.value))}
+              onChange={(e) => {
+                schedDirtyRef.current = true;
+                setFeedNightDraft(sanitizeNumericDraft(e.target.value));
+              }}
               onBlur={() =>
                 setFeedNightDraft(
                   String(
@@ -397,7 +473,10 @@ export const SettingsView: React.FC<Props> = ({
               inputMode="numeric"
               pattern="[0-9]*"
               value={pumpDayDraft}
-              onChange={(e) => setPumpDayDraft(sanitizeNumericDraft(e.target.value))}
+              onChange={(e) => {
+                schedDirtyRef.current = true;
+                setPumpDayDraft(sanitizeNumericDraft(e.target.value));
+              }}
               onBlur={() =>
                 setPumpDayDraft(
                   String(parseClampedInt(pumpDayDraft, 30, 600, schedule.pumpDayIntervalMin))
@@ -415,7 +494,10 @@ export const SettingsView: React.FC<Props> = ({
               inputMode="numeric"
               pattern="[0-9]*"
               value={pumpNightDraft}
-              onChange={(e) => setPumpNightDraft(sanitizeNumericDraft(e.target.value))}
+              onChange={(e) => {
+                schedDirtyRef.current = true;
+                setPumpNightDraft(sanitizeNumericDraft(e.target.value));
+              }}
               onBlur={() =>
                 setPumpNightDraft(
                   String(
@@ -437,6 +519,12 @@ export const SettingsView: React.FC<Props> = ({
           Nhập <strong>0</strong> ở ô ban đêm nếu không hút hoặc không cho bé bú đêm (app sẽ tạm
           nghỉ nhắc đến sáng). Bảng gợi ý chỉ mang tính tham khảo khởi đầu.
         </p>
+
+        {schedError && (
+          <p className="text-xs text-[var(--danger)] bg-[var(--danger-soft)] rounded-xl px-3.5 py-2.5">
+            {schedError}
+          </p>
+        )}
 
         <button
           type="submit"
@@ -460,7 +548,11 @@ export const SettingsView: React.FC<Props> = ({
               type="text"
               maxLength={MAX_BABY_NAME_LEN}
               value={babyName}
-              onChange={(e) => setBabyName(e.target.value)}
+              onChange={(e) => {
+                profileDirtyRef.current = true;
+                setProfileError('');
+                setBabyName(e.target.value);
+              }}
               className="w-full min-h-[46px] px-3.5 rounded-xl border border-[var(--border)] bg-[var(--background)] text-sm"
             />
           </label>
@@ -470,7 +562,11 @@ export const SettingsView: React.FC<Props> = ({
               type="date"
               max={formatDateInputValue(nowMs)}
               value={birthDate}
-              onChange={(e) => setBirthDate(e.target.value)}
+              onChange={(e) => {
+                profileDirtyRef.current = true;
+                setProfileError('');
+                setBirthDate(e.target.value);
+              }}
               className="w-full min-h-[46px] px-3.5 rounded-xl border border-[var(--border)] bg-[var(--background)] font-mono-num text-sm"
             />
           </label>
@@ -481,7 +577,10 @@ export const SettingsView: React.FC<Props> = ({
               inputMode="numeric"
               pattern="[0-9]*"
               value={nightStartDraft}
-              onChange={(e) => setNightStartDraft(sanitizeNumericDraft(e.target.value))}
+              onChange={(e) => {
+                profileDirtyRef.current = true;
+                setNightStartDraft(sanitizeNumericDraft(e.target.value));
+              }}
               onBlur={() =>
                 setNightStartDraft(
                   String(parseClampedInt(nightStartDraft, 0, 23, family.nightStartHour))
@@ -497,7 +596,10 @@ export const SettingsView: React.FC<Props> = ({
               inputMode="numeric"
               pattern="[0-9]*"
               value={nightEndDraft}
-              onChange={(e) => setNightEndDraft(sanitizeNumericDraft(e.target.value))}
+              onChange={(e) => {
+                profileDirtyRef.current = true;
+                setNightEndDraft(sanitizeNumericDraft(e.target.value));
+              }}
               onBlur={() =>
                 setNightEndDraft(
                   String(parseClampedInt(nightEndDraft, 0, 23, family.nightEndHour))
@@ -507,6 +609,12 @@ export const SettingsView: React.FC<Props> = ({
             />
           </label>
         </div>
+        {profileError && (
+          <p className="text-xs text-[var(--danger)] bg-[var(--danger-soft)] rounded-xl px-3.5 py-2.5">
+            {profileError}
+          </p>
+        )}
+
         <button
           type="submit"
           disabled={profileSaving}
@@ -558,6 +666,9 @@ export const SettingsView: React.FC<Props> = ({
               <span>Thêm</span>
             </button>
           </div>
+        )}
+        {caregiverError && (
+          <p className="text-xs text-[var(--danger)]">{caregiverError}</p>
         )}
       </section>
 
@@ -620,10 +731,12 @@ export const SettingsView: React.FC<Props> = ({
           type="button"
           onClick={() => {
             if (confirmLeave) {
+              if (confirmLeaveTimerRef.current) window.clearTimeout(confirmLeaveTimerRef.current);
               onLeaveFamily();
             } else {
               setConfirmLeave(true);
-              window.setTimeout(() => setConfirmLeave(false), 4000);
+              if (confirmLeaveTimerRef.current) window.clearTimeout(confirmLeaveTimerRef.current);
+              confirmLeaveTimerRef.current = window.setTimeout(() => setConfirmLeave(false), 4000);
             }
           }}
           className={`w-full min-h-[48px] rounded-2xl border text-sm font-semibold flex items-center justify-center gap-2 transition ${
