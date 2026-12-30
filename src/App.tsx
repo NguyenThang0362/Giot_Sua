@@ -1,0 +1,643 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Baby,
+  Droplets,
+  Home,
+  Snowflake,
+  Clock,
+  Settings,
+  Sun,
+  Moon,
+  WifiOff,
+  RefreshCw,
+} from 'lucide-react';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { FamilyGate } from './components/FamilyGate';
+import { DashboardView } from './components/DashboardView';
+import { StashView } from './components/StashView';
+import { HistoryView } from './components/HistoryView';
+import { SettingsView } from './components/SettingsView';
+import { QuickLogSheet } from './components/QuickLogSheet';
+import { Toast } from './components/Toast';
+import { useRealClock } from './hooks/useRealClock';
+import { useTheme } from './hooks/useTheme';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { useAutoUpdate } from './hooks/useAutoUpdate';
+import {
+  addStashBag,
+  clearMonthlyOverride,
+  createCareLogAtomic,
+  deleteCareLogAtomic,
+  deleteStashBag,
+  markStashBagUsed,
+  restoreCareLogAtomic,
+  saveMonthlyOverride,
+  subscribeFamily,
+  subscribeLogs,
+  subscribeStash,
+  thawStashBag,
+  updateCareLog,
+  updateFamilyProfile,
+} from './lib/familyService';
+import {
+  clearFamilyId,
+  getActiveDirectTimer,
+  getSavedCaregiver,
+  getSavedFamilyId,
+  saveActiveDirectTimer,
+  saveFamilyId,
+} from './lib/storage';
+import type {
+  ActiveDirectTimer,
+  AppTab,
+  CareLog,
+  FamilyDoc,
+  FeedSide,
+  LogType,
+  MonthlyOverride,
+  StashBag,
+  StashStorage,
+  ToastMessage,
+} from './lib/types';
+
+function GiotSuaApp() {
+  const { nowMs, updateServerOffset } = useRealClock();
+  const isOnline = useOnlineStatus();
+
+  const [familyId, setFamilyId] = useState<string>(() => getSavedFamilyId());
+  const [family, setFamily] = useState<FamilyDoc | null>(null);
+  const [logs, setLogs] = useState<CareLog[]>([]);
+  const [stash, setStash] = useState<StashBag[]>([]);
+  const [loadingFamily, setLoadingFamily] = useState<boolean>(() => Boolean(getSavedFamilyId()));
+  const [syncPending, setSyncPending] = useState(false);
+  const [fatalError, setFatalError] = useState<string | null>(null);
+
+  const [tab, setTab] = useState<AppTab>('dashboard');
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [sheetInitialType, setSheetInitialType] = useState<LogType>('feed_bottle');
+  const [editingLog, setEditingLog] = useState<CareLog | null>(null);
+  const [activeTimer, setActiveTimer] = useState<ActiveDirectTimer | null>(() =>
+    getActiveDirectTimer()
+  );
+
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const offsetMeasuredRef = useRef(false);
+
+  const { mode: themeMode, setMode: setThemeMode, cycleMode, isDark } = useTheme(
+    nowMs,
+    family?.nightStartHour,
+    family?.nightEndHour
+  );
+
+  // Layer 4 auto-update guard: never interrupt mom while sheet or live nursing timer is active
+  const autoUpdate = useAutoUpdate({
+    isBusy: sheetOpen || Boolean(activeTimer),
+  });
+
+  const showToast = useCallback(
+    (
+      text: string,
+      opts?: { tone?: ToastMessage['tone']; undoLabel?: string; onUndo?: () => void }
+    ) => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      const id = Date.now();
+      setToast({ id, text, tone: opts?.tone, undoLabel: opts?.undoLabel, onUndo: opts?.onUndo });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast((cur) => (cur?.id === id ? null : cur));
+      }, opts?.onUndo ? 5500 : 3200);
+    },
+    []
+  );
+
+  // Subscribe to Firestore family doc, logs & stash
+  useEffect(() => {
+    if (!familyId) {
+      setFamily(null);
+      setLogs([]);
+      setStash([]);
+      setLoadingFamily(false);
+      setFatalError(null);
+      return;
+    }
+
+    setLoadingFamily(true);
+    setFatalError(null);
+    let logsPending = false;
+    let stashPending = false;
+
+    const unsubFamily = subscribeFamily(
+      familyId,
+      (docData) => {
+        if (!docData) {
+          setFamily(null);
+          setLoadingFamily(false);
+          setFatalError('Không tìm thấy dữ liệu cho Mã Gia Đình này.');
+          return;
+        }
+        setFamily(docData);
+        setLoadingFamily(false);
+        // One-time server clock offset calibration using real Firestore updatedAt
+        if (!offsetMeasuredRef.current && docData.updatedAt) {
+          offsetMeasuredRef.current = true;
+          updateServerOffset(docData.updatedAt.toMillis());
+        }
+      },
+      (err) => {
+        setLoadingFamily(false);
+        setFatalError(err.message);
+      }
+    );
+
+    const unsubLogs = subscribeLogs(
+      familyId,
+      (items, pending) => {
+        setLogs(items);
+        logsPending = pending;
+        setSyncPending(logsPending || stashPending);
+      },
+      (err) => setFatalError(err.message),
+      250
+    );
+
+    const unsubStash = subscribeStash(
+      familyId,
+      (items, pending) => {
+        setStash(items);
+        stashPending = pending;
+        setSyncPending(logsPending || stashPending);
+      },
+      (err) => setFatalError(err.message),
+      200
+    );
+
+    return () => {
+      unsubFamily();
+      unsubLogs();
+      unsubStash();
+    };
+  }, [familyId, updateServerOffset]);
+
+  // Surface Firestore fatal errors through ErrorBoundary
+  if (fatalError && !fatalError.includes('Không tìm thấy dữ liệu')) {
+    throw new Error(fatalError);
+  }
+
+  const handleEnterFamily = (docData: FamilyDoc) => {
+    saveFamilyId(docData.familyId);
+    setFamilyId(docData.familyId);
+    setFamily(docData);
+    setTab('dashboard');
+    setFatalError(null);
+    offsetMeasuredRef.current = false;
+  };
+
+  const handleLeaveFamily = () => {
+    clearFamilyId();
+    setFamilyId('');
+    setFamily(null);
+    setLogs([]);
+    setStash([]);
+    setTab('dashboard');
+    setFatalError(null);
+    saveActiveDirectTimer(null);
+    setActiveTimer(null);
+  };
+
+  const handleOpenQuickLog = (type: LogType) => {
+    setEditingLog(null);
+    setSheetInitialType(type);
+    setSheetOpen(true);
+  };
+
+  const handleEditLog = (log: CareLog) => {
+    setEditingLog(log);
+    setSheetInitialType(log.type);
+    setSheetOpen(true);
+  };
+
+  const handleStartTimer = (side: FeedSide) => {
+    const t: ActiveDirectTimer = { startedAtMs: nowMs, side };
+    saveActiveDirectTimer(t);
+    setActiveTimer(t);
+  };
+
+  const handleStopTimer = (): number => {
+    if (!activeTimer) return 15;
+    const mins = Math.max(1, Math.round((nowMs - activeTimer.startedAtMs) / 60000));
+    saveActiveDirectTimer(null);
+    setActiveTimer(null);
+    return mins;
+  };
+
+  const handleCancelTimer = () => {
+    saveActiveDirectTimer(null);
+    setActiveTimer(null);
+  };
+
+  const handleSaveCreate = async (payload: {
+    type: LogType;
+    happenedAt: number;
+    amountMl: number;
+    leftMl: number;
+    rightMl: number;
+    durationMin: number;
+    side: FeedSide;
+    milkSource: CareLog['milkSource'];
+    caregiver: string;
+    note: string;
+    consumeStashBagId?: string;
+    saveToStashStorage?: StashStorage | null;
+  }) => {
+    if (!familyId) return;
+    const result = await createCareLogAtomic(familyId, payload);
+    if (payload.type === 'pump') {
+      const stashMsg = result.createdBagId
+        ? payload.saveToStashStorage === 'frozen'
+          ? ' · Đã cất ngăn đông'
+          : ' · Đã cất ngăn mát'
+        : '';
+      showToast(`Đã lưu hút ${payload.amountMl} ml${stashMsg}`, { tone: 'success' });
+    } else if (payload.type === 'feed_direct') {
+      showToast(`Đã lưu bú trực tiếp ${payload.durationMin} phút`, { tone: 'success' });
+    } else {
+      const bagMsg = result.consumedBagId ? ' · Đã trừ 1 túi kho' : '';
+      showToast(`Đã lưu bé bú ${payload.amountMl} ml${bagMsg}`, { tone: 'success' });
+    }
+  };
+
+  const handleSaveEdit = async (
+    logId: string,
+    payload: {
+      happenedAt: number;
+      amountMl: number;
+      leftMl: number;
+      rightMl: number;
+      durationMin: number;
+      side: FeedSide;
+      milkSource: CareLog['milkSource'];
+      caregiver: string;
+      note: string;
+    }
+  ) => {
+    if (!familyId) return;
+    await updateCareLog(familyId, logId, payload);
+    showToast('Đã cập nhật bản ghi', { tone: 'success' });
+  };
+
+  const handleDeleteLog = async (log: CareLog) => {
+    if (!familyId) return;
+    const linkedBag = log.stashBagId
+      ? stash.find((b) => b.id === log.stashBagId) || null
+      : null;
+    const { restoredBag, removedBag } = await deleteCareLogAtomic(familyId, log, stash);
+    const extra = restoredBag
+      ? ' · Đã trả túi về kho'
+      : removedBag
+      ? ' · Đã gỡ túi chưa dùng'
+      : '';
+    showToast(`Đã xóa cữ${extra}`, {
+      tone: 'neutral',
+      undoLabel: 'Hoàn tác',
+      onUndo: () => {
+        void restoreCareLogAtomic(
+          familyId,
+          log,
+          restoredBag || removedBag ? linkedBag : null
+        );
+      },
+    });
+  };
+
+  const handleAddStashBag = async (input: {
+    volumeMl: number;
+    storage: StashStorage;
+    pumpedAt: number;
+    note: string;
+  }) => {
+    if (!familyId) return;
+    await addStashBag(familyId, input);
+    showToast(
+      `Đã thêm túi ${input.volumeMl} ml vào ${input.storage === 'frozen' ? 'ngăn đông' : 'ngăn mát'}`,
+      { tone: 'success' }
+    );
+  };
+
+  const handleThawBag = async (bag: StashBag) => {
+    if (!familyId) return;
+    await thawStashBag(familyId, bag.id, nowMs);
+    showToast(`Đã chuyển túi ${bag.volumeMl} ml sang ngăn mát (dùng trong 24g)`, {
+      tone: 'success',
+    });
+  };
+
+  const handleUseBag = async (bag: StashBag, alsoLogFeed: boolean) => {
+    if (!familyId) return;
+    await markStashBagUsed(familyId, bag, {
+      alsoLogFeed,
+      happenedAt: nowMs,
+      caregiver: getSavedCaregiver(),
+    });
+    showToast(
+      alsoLogFeed
+        ? `Đã trừ túi ${bag.volumeMl} ml & ghi cữ bé bú`
+        : `Đã đánh dấu dùng túi ${bag.volumeMl} ml`,
+      { tone: 'success' }
+    );
+  };
+
+  const handleDeleteBag = async (bag: StashBag) => {
+    if (!familyId) return;
+    await deleteStashBag(familyId, bag.id);
+    showToast(`Đã xóa túi ${bag.volumeMl} ml`, { tone: 'neutral' });
+  };
+
+  const handleUpdateProfile = async (patch: {
+    babyName?: string;
+    birthDate?: string;
+    nightStartHour?: number;
+    nightEndHour?: number;
+    caregivers?: string[];
+  }) => {
+    if (!familyId) return;
+    await updateFamilyProfile(familyId, patch);
+    showToast('Đã lưu thông tin', { tone: 'success' });
+  };
+
+  const handleSaveMonthlyOverride = async (monthKey: string, override: MonthlyOverride) => {
+    if (!familyId) return;
+    await saveMonthlyOverride(familyId, monthKey, override);
+    showToast('Đã lưu mức chỉnh tay cho tháng này', { tone: 'success' });
+  };
+
+  const handleClearMonthlyOverride = async (monthKey: string) => {
+    if (!familyId) return;
+    await clearMonthlyOverride(familyId, monthKey);
+    showToast('Đã khôi phục về gợi ý tự động theo tháng tuổi', { tone: 'success' });
+  };
+
+  const handleManualCheckUpdate = async () => {
+    const found = await autoUpdate.checkForNewVersion();
+    if (!found) {
+      showToast('Bạn đang dùng phiên bản mới nhất.', { tone: 'success' });
+    } else {
+      showToast('Đã tìm thấy bản mới, đang cập nhật an toàn...', { tone: 'neutral' });
+    }
+    return found;
+  };
+
+  // No family joined yet
+  if (!familyId || fatalError?.includes('Không tìm thấy dữ liệu')) {
+    return (
+      <FamilyGate
+        nowMs={nowMs}
+        isOnline={isOnline}
+        themeMode={themeMode}
+        isDark={isDark}
+        onCycleTheme={() => {
+          const next = cycleMode();
+          showToast(
+            next === 'auto'
+              ? 'Giao diện: Tự động theo giờ'
+              : next === 'dark'
+              ? 'Giao diện: Đêm ấm dịu mắt'
+              : 'Giao diện: Ngày dịu'
+          );
+        }}
+        onEnterFamily={handleEnterFamily}
+      />
+    );
+  }
+
+  if (loadingFamily || !family) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-[var(--background)] text-[var(--muted)] gap-3 p-6">
+        <Droplets className="w-7 h-7 text-[var(--primary)] animate-pulse" />
+        <p className="text-sm">Đang đồng bộ dữ liệu gia đình...</p>
+      </div>
+    );
+  }
+
+  const navItems: { id: AppTab; label: string; icon: typeof Home }[] = [
+    { id: 'dashboard', label: 'Tổng quan', icon: Home },
+    { id: 'stash', label: 'Kho sữa', icon: Snowflake },
+    { id: 'history', label: 'Lịch sử', icon: Clock },
+    { id: 'settings', label: 'Cài đặt', icon: Settings },
+  ];
+
+  return (
+    <div className="min-h-screen bg-[var(--background)] text-[var(--foreground)] flex flex-col">
+      {/* Compact Sticky Header (48px) */}
+      <header className="sticky top-0 z-30 bg-[var(--background)]/92 backdrop-blur-md border-b border-[var(--border)] pt-safe">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-12 flex items-center justify-between gap-4">
+          <button
+            type="button"
+            onClick={() => setTab('dashboard')}
+            className="flex items-center gap-2 whitespace-nowrap shrink-0"
+          >
+            <Droplets className="w-5 h-5 text-[var(--primary)] shrink-0" />
+            <span className="font-display text-base font-bold tracking-tight">Giọt Sữa</span>
+          </button>
+
+          {/* Desktop 1-line navigation */}
+          <nav className="hidden lg:flex items-center gap-6 text-sm font-medium">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`py-1.5 border-b-2 transition whitespace-nowrap shrink-0 ${
+                  tab === item.id
+                    ? 'border-[var(--primary)] text-[var(--foreground)] font-semibold'
+                    : 'border-transparent text-[var(--muted)] hover:text-[var(--foreground)]'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {!isOnline && (
+              <span
+                className="flex items-center gap-1 text-xs font-medium text-[var(--warning)] pr-1 whitespace-nowrap"
+                title="Đang ngoại tuyến — Dữ liệu lưu tạm trên máy"
+              >
+                <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Ngoại tuyến</span>
+              </span>
+            )}
+            {isOnline && syncPending && (
+              <span className="flex items-center gap-1 text-xs text-[var(--muted)] pr-1 whitespace-nowrap">
+                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                const next = cycleMode();
+                showToast(
+                  next === 'auto'
+                    ? 'Giao diện: Tự động theo giờ'
+                    : next === 'dark'
+                    ? 'Giao diện: Đêm ấm dịu mắt'
+                    : 'Giao diện: Ngày dịu'
+                );
+              }}
+              aria-label="Chuyển chế độ sáng đêm"
+              className="min-h-[40px] px-2.5 rounded-xl text-xs font-medium text-[var(--muted)] hover:bg-[var(--surface-subtle)] flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
+            >
+              {isDark ? (
+                <Moon className="w-4 h-4 text-[var(--primary)] shrink-0" />
+              ) : (
+                <Sun className="w-4 h-4 text-[var(--primary)] shrink-0" />
+              )}
+              <span className="hidden sm:inline">
+                {themeMode === 'auto' ? 'Tự động' : isDark ? 'Đêm ấm' : 'Sáng'}
+              </span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 w-full max-w-6xl mx-auto px-3.5 sm:px-6 pt-3.5 pb-20 lg:pb-12">
+        {/* Desktop quick-log toolbar */}
+        <div className="hidden lg:flex items-center justify-end gap-3 mb-5">
+          <button
+            type="button"
+            onClick={() => handleOpenQuickLog('feed_bottle')}
+            className="min-h-[44px] px-5 rounded-2xl bg-[var(--primary)] text-[#FFF9F2] text-sm font-semibold flex items-center gap-2 hover:bg-[var(--primary-hover)] active:scale-[0.99] transition whitespace-nowrap"
+          >
+            <Baby className="w-4 h-4" />
+            <span>Ghi Bé Bú</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleOpenQuickLog('pump')}
+            className="min-h-[44px] px-5 rounded-2xl bg-[var(--accent)] text-[#FFF9F2] text-sm font-semibold flex items-center gap-2 hover:bg-[var(--accent-hover)] active:scale-[0.99] transition whitespace-nowrap"
+          >
+            <Droplets className="w-4 h-4" />
+            <span>Ghi Hút Sữa</span>
+          </button>
+        </div>
+
+        {tab === 'dashboard' && (
+          <DashboardView
+            family={family}
+            logs={logs}
+            stash={stash}
+            nowMs={nowMs}
+            activeTimer={activeTimer}
+            onOpenQuickLog={handleOpenQuickLog}
+            onEditLog={handleEditLog}
+            onOpenStash={() => setTab('stash')}
+            onOpenHistory={() => setTab('history')}
+            onOpenSettings={() => setTab('settings')}
+          />
+        )}
+
+        {tab === 'stash' && (
+          <StashView
+            stash={stash}
+            nowMs={nowMs}
+            caregiver={getSavedCaregiver()}
+            onAddBag={handleAddStashBag}
+            onThawBag={handleThawBag}
+            onUseBag={handleUseBag}
+            onDeleteBag={handleDeleteBag}
+          />
+        )}
+
+        {tab === 'history' && (
+          <HistoryView
+            family={family}
+            logs={logs}
+            nowMs={nowMs}
+            isDark={isDark}
+            onEditLog={handleEditLog}
+          />
+        )}
+
+        {tab === 'settings' && (
+          <SettingsView
+            family={family}
+            nowMs={nowMs}
+            themeMode={themeMode}
+            onChangeTheme={setThemeMode}
+            buildId={autoUpdate.buildId}
+            buildTime={autoUpdate.buildTime}
+            checkingUpdate={autoUpdate.checking}
+            updatePending={autoUpdate.updatePending}
+            lastCheckedAt={autoUpdate.lastCheckedAt}
+            onCheckUpdate={handleManualCheckUpdate}
+            onApplyUpdateNow={autoUpdate.applyUpdateNow}
+            onUpdateProfile={handleUpdateProfile}
+            onSaveMonthlyOverride={handleSaveMonthlyOverride}
+            onClearMonthlyOverride={handleClearMonthlyOverride}
+            onLeaveFamily={handleLeaveFamily}
+          />
+        )}
+      </main>
+
+      {/* Fixed Mobile Bottom Tab Bar (56px) */}
+      <nav
+        aria-label="Điều hướng chính"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--background)]/94 backdrop-blur-md border-t border-[var(--border)] pb-safe"
+      >
+        <div className="grid grid-cols-4 h-[56px]">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`flex flex-col items-center justify-center gap-0.5 transition ${
+                  active ? 'text-[var(--primary)] font-semibold' : 'text-[var(--muted)]'
+                }`}
+              >
+                <Icon className="w-[19px] h-[19px]" strokeWidth={active ? 2.4 : 1.9} />
+                <span className="text-[10.5px] leading-none whitespace-nowrap">{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Bottom Sheet Quick Logger */}
+      <QuickLogSheet
+        open={sheetOpen}
+        initialType={sheetInitialType}
+        editingLog={editingLog}
+        family={family}
+        logs={logs}
+        stash={stash}
+        nowMs={nowMs}
+        activeTimer={activeTimer}
+        onStartTimer={handleStartTimer}
+        onStopTimer={handleStopTimer}
+        onCancelTimer={handleCancelTimer}
+        onClose={() => {
+          setSheetOpen(false);
+          setEditingLog(null);
+        }}
+        onSaveCreate={handleSaveCreate}
+        onSaveEdit={handleSaveEdit}
+        onDeleteLog={handleDeleteLog}
+      />
+
+      {/* Calm Toast */}
+      <Toast toast={toast} onDismiss={() => setToast(null)} />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <GiotSuaApp />
+    </ErrorBoundary>
+  );
+}

@@ -1,0 +1,243 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net: mặc định chặn toàn bộ
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helper Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidFamilyId(id) {
+      return id is string && id.size() >= 8 && id.size() <= 32 && id.matches('^[A-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalId(val) {
+      return val is string && val.size() <= 128 && (val == '' || val.matches('^[a-zA-Z0-9_\\-]+$'));
+    }
+
+    function familyExists(familyId) {
+      return exists(/databases/$(database)/documents/families/$(familyId));
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidFamily(data, expectedFamilyId) {
+      return data.keys().hasAll([
+          'familyId',
+          'babyName',
+          'birthDate',
+          'nightStartHour',
+          'nightEndHour',
+          'caregivers',
+          'monthlyOverrides',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'familyId',
+          'babyName',
+          'birthDate',
+          'nightStartHour',
+          'nightEndHour',
+          'caregivers',
+          'monthlyOverrides',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.familyId == expectedFamilyId
+        && isValidFamilyId(data.familyId)
+        && data.babyName is string && data.babyName.size() >= 1 && data.babyName.size() <= 40
+        && data.birthDate is string && data.birthDate.size() == 10 && data.birthDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.nightStartHour is int && data.nightStartHour >= 0 && data.nightStartHour <= 23
+        && data.nightEndHour is int && data.nightEndHour >= 0 && data.nightEndHour <= 23
+        && data.caregivers is list && data.caregivers.size() >= 1 && data.caregivers.size() <= 8
+        && data.caregivers[0] is string && data.caregivers[0].size() >= 1 && data.caregivers[0].size() <= 24
+        && data.monthlyOverrides is map && data.monthlyOverrides.size() <= 36
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCareLog(data) {
+      return data.keys().hasAll([
+          'type',
+          'happenedAt',
+          'amountMl',
+          'leftMl',
+          'rightMl',
+          'durationMin',
+          'side',
+          'milkSource',
+          'stashBagId',
+          'caregiver',
+          'note',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'type',
+          'happenedAt',
+          'amountMl',
+          'leftMl',
+          'rightMl',
+          'durationMin',
+          'side',
+          'milkSource',
+          'stashBagId',
+          'caregiver',
+          'note',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.type in ['feed_bottle', 'feed_direct', 'pump']
+        && data.happenedAt is int && data.happenedAt > 1577836800000 && data.happenedAt < 4102444800000
+        && data.amountMl is int && data.amountMl >= 0 && data.amountMl <= 2000
+        && data.leftMl is int && data.leftMl >= 0 && data.leftMl <= 1000
+        && data.rightMl is int && data.rightMl >= 0 && data.rightMl <= 1000
+        && data.durationMin is int && data.durationMin >= 0 && data.durationMin <= 240
+        && data.side in ['left', 'right', 'both']
+        && data.milkSource in ['fresh', 'chilled', 'frozen', 'formula']
+        && isValidOptionalId(data.stashBagId)
+        && data.caregiver is string && data.caregiver.size() >= 1 && data.caregiver.size() <= 24
+        && data.note is string && data.note.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStashBag(data) {
+      return data.keys().hasAll([
+          'volumeMl',
+          'storage',
+          'pumpedAt',
+          'thawedAt',
+          'status',
+          'sourceLogId',
+          'usedLogId',
+          'note',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'volumeMl',
+          'storage',
+          'pumpedAt',
+          'thawedAt',
+          'status',
+          'sourceLogId',
+          'usedLogId',
+          'note',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.volumeMl is int && data.volumeMl >= 1 && data.volumeMl <= 1000
+        && data.storage in ['chilled', 'frozen']
+        && data.pumpedAt is int && data.pumpedAt > 1577836800000 && data.pumpedAt < 4102444800000
+        && data.thawedAt is int && data.thawedAt >= 0 && data.thawedAt < 4102444800000
+        && data.status in ['available', 'used']
+        && isValidOptionalId(data.sourceLogId)
+        && isValidOptionalId(data.usedLogId)
+        && data.note is string && data.note.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    // Lưu ý: Mô hình Mã Gia Đình không dùng đăng nhập tài khoản theo lựa chọn của người dùng.
+    // Chặn tuyệt đối list trên /families để không thể dò quét danh sách gia đình.
+    match /families/{familyId} {
+      allow get: if isValidFamilyId(familyId);
+      allow list: if false;
+      allow create: if isValidFamilyId(familyId)
+        && isValidFamily(incoming(), familyId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidFamilyId(familyId)
+        && isValidFamily(incoming(), familyId)
+        && incoming().familyId == existing().familyId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'babyName',
+          'birthDate',
+          'nightStartHour',
+          'nightEndHour',
+          'caregivers',
+          'monthlyOverrides',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+
+      match /logs/{logId} {
+        allow get: if isValidFamilyId(familyId) && isValidId(logId) && familyExists(familyId);
+        allow list: if isValidFamilyId(familyId) && familyExists(familyId);
+        allow create: if isValidFamilyId(familyId)
+          && isValidId(logId)
+          && isValidCareLog(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && familyExists(familyId);
+        allow update: if isValidFamilyId(familyId)
+          && isValidId(logId)
+          && isValidCareLog(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'type',
+            'happenedAt',
+            'amountMl',
+            'leftMl',
+            'rightMl',
+            'durationMin',
+            'side',
+            'milkSource',
+            'stashBagId',
+            'caregiver',
+            'note',
+            'updatedAt'
+          ])
+          && familyExists(familyId);
+        allow delete: if isValidFamilyId(familyId) && isValidId(logId) && familyExists(familyId);
+      }
+
+      match /stash/{bagId} {
+        allow get: if isValidFamilyId(familyId) && isValidId(bagId) && familyExists(familyId);
+        allow list: if isValidFamilyId(familyId) && familyExists(familyId);
+        allow create: if isValidFamilyId(familyId)
+          && isValidId(bagId)
+          && isValidStashBag(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && familyExists(familyId);
+        allow update: if isValidFamilyId(familyId)
+          && isValidId(bagId)
+          && isValidStashBag(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'volumeMl',
+            'storage',
+            'pumpedAt',
+            'thawedAt',
+            'status',
+            'sourceLogId',
+            'usedLogId',
+            'note',
+            'updatedAt'
+          ])
+          && familyExists(familyId);
+        allow delete: if isValidFamilyId(familyId) && isValidId(bagId) && familyExists(familyId);
+      }
+    }
+  }
+}

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Giọt Sữa — Theo dõi cữ bú &amp; hút sữa gia đình</title>
+    <meta name="description" content="Ứng dụng theo dõi cữ hút sữa, bé bú bình/trực tiếp và kho sữa mẹ trữ mát/đông bằng một tay, đồng bộ thời gian thực qua Mã Gia Đình." />
+    <meta property="og:title" content="Giọt Sữa — Theo dõi cữ bú &amp; hút sữa gia đình" />
+    <meta property="og:description" content="Ghi cữ hút sữa và bé bú trong 2–3 chạm, đồng bộ tức thì giữa iPhone và Android, dịu mắt nửa đêm." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#FAF7F2" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Giọt Sữa" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var mode = localStorage.getItem('giotsua_theme_mode') || 'auto';
+          var start = parseInt(localStorage.getItem('giotsua_night_start') || '21', 10);
+          var end = parseInt(localStorage.getItem('giotsua_night_end') || '6', 10);
+          var h = new Date().getHours();
+          var isNight = start > end ? (h >= start || h < end) : (h >= start && h < end);
+          var useDark = mode === 'dark' || (mode === 'auto' && isNight);
+          if (useDark) {
+            document.documentElement.classList.add('dark');
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', '#14100D');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

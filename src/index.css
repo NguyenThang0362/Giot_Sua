@@ -1,0 +1,147 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --background: #FAF7F2;
+  --surface: #FFFFFF;
+  --surface-subtle: #F2ECE3;
+  --border: #E5DCD0;
+  --foreground: #241C16;
+  --muted: #6C5D50;
+  --primary: #B4651E;
+  --primary-hover: #9C5516;
+  --primary-soft: #F7ECDF;
+  --accent: #A5503C;
+  --accent-hover: #8C4130;
+  --accent-soft: #F5E8E3;
+  --success: #3F6F4E;
+  --success-soft: #E9F2EC;
+  --warning: #A36319;
+  --warning-soft: #F8EFE0;
+  --danger: #A63B32;
+  --danger-soft: #F7E8E6;
+}
+
+.dark {
+  --background: #14100D;
+  --surface: #1E1814;
+  --surface-subtle: #261F1A;
+  --border: #332820;
+  --foreground: #EFE3D2;
+  --muted: #A9947E;
+  --primary: #D98A3C;
+  --primary-hover: #E39A52;
+  --primary-soft: #2E2116;
+  --accent: #C97A63;
+  --accent-hover: #D68A74;
+  --accent-soft: #2D1F1B;
+  --success: #79AD86;
+  --success-soft: #1B271E;
+  --warning: #DDA04E;
+  --warning-soft: #2B2114;
+  --danger: #D97166;
+  --danger-soft: #2C1B19;
+}
+
+@layer base {
+  html {
+    font-size: 14.5px;
+  }
+
+  @media (min-width: 640px) {
+    html {
+      font-size: 15.5px;
+    }
+  }
+
+  html,
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: "Be Vietnam Pro", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overscroll-behavior-y: contain;
+    transition: background-color 220ms cubic-bezier(0.16, 1, 0.3, 1),
+      color 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .dark body {
+    letter-spacing: 0.008em;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: "Plus Jakarta Sans", "Be Vietnam Pro", sans-serif;
+  }
+
+  .font-mono-num {
+    font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+@keyframes sheetSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fadeInFast {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-sheet-up {
+  animation: sheetSlideUp 190ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-fade-fast {
+  animation: fadeInFast 160ms ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-sheet-up,
+  .animate-fade-fast {
+    animation: none;
+  }
+  html,
+  body {
+    transition: none;
+  }
+}

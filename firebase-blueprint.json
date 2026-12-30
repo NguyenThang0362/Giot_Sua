@@ -1,0 +1,231 @@
+{
+  "entities": {
+    "Family": {
+      "title": "Family",
+      "description": "Cấu hình gia đình, hồ sơ bé và thiết lập gợi ý theo tháng dùng chung qua Mã Gia Đình.",
+      "type": "object",
+      "properties": {
+        "familyId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_-]{8,32}$",
+          "description": "Mã Gia Đình chuẩn hóa viết hoa."
+        },
+        "babyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Tên gọi ở nhà của bé."
+        },
+        "birthDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Ngày sinh định dạng YYYY-MM-DD."
+        },
+        "nightStartHour": {
+          "type": "integer",
+          "description": "Giờ bắt đầu chế độ đêm ấm (0-23)."
+        },
+        "nightEndHour": {
+          "type": "integer",
+          "description": "Giờ kết thúc chế độ đêm ấm (0-23)."
+        },
+        "caregivers": {
+          "type": "array",
+          "description": "Danh sách nhãn người chăm bé (tối đa 8 nhãn ngắn)."
+        },
+        "monthlyOverrides": {
+          "type": "object",
+          "description": "Bản đồ ghi đè mục tiêu và giãn cách theo khóa tháng YYYY-MM."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Mốc thời gian server tạo gia đình."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Mốc thời gian server cập nhật gần nhất."
+        }
+      },
+      "required": [
+        "familyId",
+        "babyName",
+        "birthDate",
+        "nightStartHour",
+        "nightEndHour",
+        "caregivers",
+        "monthlyOverrides",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CareLog": {
+      "title": "CareLog",
+      "description": "Một cữ bé bú bình, bú trực tiếp hoặc mẹ hút sữa.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["feed_bottle", "feed_direct", "pump"],
+          "description": "Loại cữ chăm bé."
+        },
+        "happenedAt": {
+          "type": "integer",
+          "description": "Thời gian thực tế diễn ra cữ (epoch milliseconds)."
+        },
+        "amountMl": {
+          "type": "integer",
+          "description": "Tổng lượng sữa (ml, 0-2000)."
+        },
+        "leftMl": {
+          "type": "integer",
+          "description": "Lượng sữa bên trái khi hút (ml, 0-1000)."
+        },
+        "rightMl": {
+          "type": "integer",
+          "description": "Lượng sữa bên phải khi hút (ml, 0-1000)."
+        },
+        "durationMin": {
+          "type": "integer",
+          "description": "Thời lượng cữ (phút, 0-240)."
+        },
+        "side": {
+          "type": "string",
+          "enum": ["left", "right", "both"],
+          "description": "Bên bú/hút."
+        },
+        "milkSource": {
+          "type": "string",
+          "enum": ["fresh", "chilled", "frozen", "formula"],
+          "description": "Nguồn sữa khi bú bình."
+        },
+        "stashBagId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "ID túi sữa kho liên kết (nếu có)."
+        },
+        "caregiver": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "description": "Nhãn người ghi nhận cữ."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Ghi chú ngắn."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Mốc thời gian server tạo bản ghi."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Mốc thời gian server cập nhật bản ghi."
+        }
+      },
+      "required": [
+        "type",
+        "happenedAt",
+        "amountMl",
+        "leftMl",
+        "rightMl",
+        "durationMin",
+        "side",
+        "milkSource",
+        "stashBagId",
+        "caregiver",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StashBag": {
+      "title": "StashBag",
+      "description": "Một túi sữa mẹ lưu trữ ngăn mát hoặc ngăn đông theo nguyên tắc FIFO.",
+      "type": "object",
+      "properties": {
+        "volumeMl": {
+          "type": "integer",
+          "description": "Dung tích túi sữa (ml, 1-1000)."
+        },
+        "storage": {
+          "type": "string",
+          "enum": ["chilled", "frozen"],
+          "description": "Vị trí bảo quản."
+        },
+        "pumpedAt": {
+          "type": "integer",
+          "description": "Mốc thời gian vắt sữa (epoch milliseconds)."
+        },
+        "thawedAt": {
+          "type": "integer",
+          "description": "Mốc thời gian chuyển từ đông sang mát (0 nếu chưa rã đông)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["available", "used"],
+          "description": "Trạng thái sử dụng của túi sữa."
+        },
+        "sourceLogId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "ID cữ hút sữa gốc (nếu tạo kèm cữ hút)."
+        },
+        "usedLogId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "ID cữ bú đã dùng túi sữa này."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Ghi chú túi sữa."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Mốc thời gian server tạo túi."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Mốc thời gian server cập nhật túi."
+        }
+      },
+      "required": [
+        "volumeMl",
+        "storage",
+        "pumpedAt",
+        "thawedAt",
+        "status",
+        "sourceLogId",
+        "usedLogId",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/families/{familyId}": {
+      "schema": { "$ref": "#/entities/Family" },
+      "description": "Hồ sơ gia đình và cấu hình mục tiêu sữa theo tháng tuổi."
+    },
+    "/families/{familyId}/logs/{logId}": {
+      "schema": { "$ref": "#/entities/CareLog" },
+      "description": "Nhật ký cữ bé bú và mẹ hút sữa của gia đình."
+    },
+    "/families/{familyId}/stash/{bagId}": {
+      "schema": { "$ref": "#/entities/StashBag" },
+      "description": "Kho túi sữa mẹ trữ mát và trữ đông của gia đình."
+    }
+  }
+}

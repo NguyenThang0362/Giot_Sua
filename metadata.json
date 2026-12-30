@@ -1,0 +1,6 @@
+{
+  "name": "Giọt Sữa",
+  "description": "Ứng dụng PWA theo dõi cữ hút sữa, bé bú và kho sữa mẹ trữ mát/đông bằng một tay, đồng bộ thời gian thực qua Mã Gia Đình, hỗ trợ ngoại tuyến và giao diện đêm ấm tự chuyển theo nhịp sinh học.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
