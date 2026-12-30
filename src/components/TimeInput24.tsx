@@ -19,6 +19,7 @@ function splitTime(value: string): [string, string] {
 /**
  * Centered 24-hour direct-typing time input (HH : MM).
  * Replaces native <input type="time"> so iOS/Android never open spinning wheel pickers.
+ * Uses synchronous refs so auto-advancing focus to Minutes never triggers a stale blur overwrite.
  */
 export const TimeInput24: React.FC<Props> = ({
   value,
@@ -28,15 +29,28 @@ export const TimeInput24: React.FC<Props> = ({
 }) => {
   const [hourDraft, setHourDraft] = useState(() => splitTime(value)[0]);
   const [minDraft, setMinDraft] = useState(() => splitTime(value)[1]);
+
+  const hourDraftRef = useRef<string>(hourDraft);
+  const minDraftRef = useRef<string>(minDraft);
   const minInputRef = useRef<HTMLInputElement | null>(null);
   const lastEmittedRef = useRef<string>(value);
+
+  const setHourBoth = (next: string) => {
+    hourDraftRef.current = next;
+    setHourDraft(next);
+  };
+
+  const setMinBoth = (next: string) => {
+    minDraftRef.current = next;
+    setMinDraft(next);
+  };
 
   // Sync only when value changes externally (e.g., tapping "Bây giờ", "-15p", "-30p")
   useEffect(() => {
     if (value !== lastEmittedRef.current) {
       const [h, m] = splitTime(value);
-      setHourDraft(h);
-      setMinDraft(m);
+      setHourBoth(h);
+      setMinBoth(m);
       lastEmittedRef.current = value;
     }
   }, [value]);
@@ -54,22 +68,29 @@ export const TimeInput24: React.FC<Props> = ({
     if (digits.length === 2) {
       const clamped = Math.max(0, Math.min(23, parseInt(digits, 10)));
       const padded = pad2(clamped);
-      setHourDraft(padded);
-      emitTime(padded, minDraft);
-      minInputRef.current?.focus();
-      minInputRef.current?.select();
+      // Update ref synchronously BEFORE shifting focus so onBlur never sees stale single digit (e.g. '1' instead of '17')
+      setHourBoth(padded);
+      emitTime(padded, minDraftRef.current);
+      window.requestAnimationFrame(() => {
+        minInputRef.current?.focus();
+        minInputRef.current?.select();
+      });
       return;
     }
-    setHourDraft(digits);
+    setHourBoth(digits);
     if (digits !== '') {
-      emitTime(digits, minDraft);
+      emitTime(digits, minDraftRef.current);
     }
   };
 
   const handleHourBlur = () => {
-    const h = hourDraft === '' ? splitTime(value)[0] : pad2(Math.max(0, Math.min(23, parseInt(hourDraft, 10) || 0)));
-    setHourDraft(h);
-    emitTime(h, minDraft);
+    const cur = hourDraftRef.current;
+    const h =
+      cur === ''
+        ? splitTime(value)[0]
+        : pad2(Math.max(0, Math.min(23, parseInt(cur, 10) || 0)));
+    setHourBoth(h);
+    emitTime(h, minDraftRef.current);
   };
 
   const handleMinChange = (raw: string) => {
@@ -77,20 +98,33 @@ export const TimeInput24: React.FC<Props> = ({
     if (digits.length === 2) {
       const clamped = Math.max(0, Math.min(59, parseInt(digits, 10)));
       const padded = pad2(clamped);
-      setMinDraft(padded);
-      emitTime(hourDraft, padded);
+      setMinBoth(padded);
+      emitTime(hourDraftRef.current, padded);
       return;
     }
-    setMinDraft(digits);
+    setMinBoth(digits);
     if (digits !== '') {
-      emitTime(hourDraft, digits);
+      emitTime(hourDraftRef.current, digits);
     }
   };
 
   const handleMinBlur = () => {
-    const m = minDraft === '' ? splitTime(value)[1] : pad2(Math.max(0, Math.min(59, parseInt(minDraft, 10) || 0)));
-    setMinDraft(m);
-    emitTime(hourDraft, m);
+    const cur = minDraftRef.current;
+    const m =
+      cur === ''
+        ? splitTime(value)[1]
+        : pad2(Math.max(0, Math.min(59, parseInt(cur, 10) || 0)));
+    setMinBoth(m);
+    emitTime(hourDraftRef.current, m);
+  };
+
+  const handleSelectOnFocus = (e: React.FocusEvent<HTMLInputElement>) => {
+    const target = e.currentTarget;
+    window.requestAnimationFrame(() => {
+      if (document.activeElement === target) {
+        target.select();
+      }
+    });
   };
 
   const isLg = size === 'lg';
@@ -107,7 +141,7 @@ export const TimeInput24: React.FC<Props> = ({
             maxLength={2}
             aria-label="Giờ"
             value={hourDraft}
-            onFocus={(e) => e.currentTarget.select()}
+            onFocus={handleSelectOnFocus}
             onChange={(e) => handleHourChange(e.target.value)}
             onBlur={handleHourBlur}
             placeholder="00"
@@ -136,7 +170,7 @@ export const TimeInput24: React.FC<Props> = ({
             maxLength={2}
             aria-label="Phút"
             value={minDraft}
-            onFocus={(e) => e.currentTarget.select()}
+            onFocus={handleSelectOnFocus}
             onChange={(e) => handleMinChange(e.target.value)}
             onBlur={handleMinBlur}
             placeholder="00"
