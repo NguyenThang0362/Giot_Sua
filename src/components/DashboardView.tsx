@@ -21,6 +21,7 @@ import {
   formatTime24,
   getEffectiveSchedule,
   getStartOfLocalDay,
+  shouldRemindDirectDuration,
 } from '../lib/time';
 
 interface Props {
@@ -264,13 +265,27 @@ export const DashboardView: React.FC<Props> = ({
           {lastFeed && feedDue ? (
             <>
               <div className="my-2">
-                <p className="font-mono-num text-[26px] sm:text-4xl font-semibold tracking-tight leading-none text-[var(--foreground)]">
+                <p className="font-mono-num text-[22px] sm:text-3xl font-semibold tracking-tight leading-tight text-[var(--foreground)]">
                   {formatElapsedVi(nowMs - lastFeed.happenedAt).primary}
+                  <span className="font-sans text-[11px] sm:text-xs font-normal text-[var(--muted)] ml-1 whitespace-nowrap">
+                    trước
+                  </span>
                 </p>
                 <p className="text-[11px] sm:text-xs text-[var(--muted)] mt-1.5 truncate">
-                  {lastFeed.type === 'feed_direct'
-                    ? `${SIDE_LABELS[lastFeed.side]} · ${lastFeed.durationMin}p`
-                    : `${lastFeed.amountMl}ml · ${SOURCE_LABELS[lastFeed.milkSource]}`}
+                  {lastFeed.type === 'feed_direct' ? (
+                    lastFeed.durationMin > 0 ? (
+                      `${SIDE_LABELS[lastFeed.side]} · ${lastFeed.durationMin}p`
+                    ) : shouldRemindDirectDuration(lastFeed, nowMs) ? (
+                      <>
+                        {SIDE_LABELS[lastFeed.side]} ·{' '}
+                        <span className="text-[var(--warning)] font-medium">Chưa ghi phút</span>
+                      </>
+                    ) : (
+                      SIDE_LABELS[lastFeed.side]
+                    )
+                  ) : (
+                    `${lastFeed.amountMl}ml · ${SOURCE_LABELS[lastFeed.milkSource]}`
+                  )}
                 </p>
               </div>
               <div className="pt-2 border-t border-[var(--border)] flex flex-col sm:flex-row sm:items-center justify-between gap-0.5 sm:gap-2 text-[11px] sm:text-xs">
@@ -370,8 +385,11 @@ export const DashboardView: React.FC<Props> = ({
           {lastPump && pumpDue ? (
             <>
               <div className="my-2">
-                <p className="font-mono-num text-[26px] sm:text-4xl font-semibold tracking-tight leading-none text-[var(--foreground)]">
+                <p className="font-mono-num text-[22px] sm:text-3xl font-semibold tracking-tight leading-tight text-[var(--foreground)]">
                   {formatElapsedVi(nowMs - lastPump.happenedAt).primary}
+                  <span className="font-sans text-[11px] sm:text-xs font-normal text-[var(--muted)] ml-1 whitespace-nowrap">
+                    trước
+                  </span>
                 </p>
                 <p className="text-[11px] sm:text-xs text-[var(--muted)] mt-1.5 truncate">
                   {lastPump.amountMl === 0 ? (
@@ -602,7 +620,9 @@ export const DashboardView: React.FC<Props> = ({
             <span>
               Bú trực tiếp:{' '}
               <strong className="font-mono-num text-[var(--foreground)]">
-                {balance.directCount} cữ · {balance.directMin}p
+                {balance.directMin > 0
+                  ? `${balance.directCount} cữ · ${balance.directMin}p`
+                  : `${balance.directCount} cữ`}
               </strong>
             </span>
           </div>
@@ -749,9 +769,15 @@ export const DashboardView: React.FC<Props> = ({
                   </div>
                   <div className="text-right shrink-0">
                     {log.type === 'feed_direct' ? (
-                      <span className="font-mono-num text-xs sm:text-sm font-semibold text-[var(--foreground)]">
-                        {log.durationMin}p
-                      </span>
+                      log.durationMin > 0 ? (
+                        <span className="font-mono-num text-xs sm:text-sm font-semibold text-[var(--foreground)]">
+                          {log.durationMin}p
+                        </span>
+                      ) : shouldRemindDirectDuration(log, nowMs) ? (
+                        <span className="text-xs font-medium text-[var(--warning)]">
+                          Chưa ghi phút
+                        </span>
+                      ) : null
                     ) : log.type === 'pump' && log.amountMl === 0 ? (
                       <span className="text-xs font-medium text-[var(--warning)]">
                         Chưa ghi ml

@@ -10,6 +10,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { useOverlayBackClose } from '../hooks/useOverlayBackClose';
 
 interface Props {
   variant?: 'card' | 'compact';
@@ -19,6 +20,8 @@ export const PWAInstallButton: React.FC<Props> = ({ variant = 'card' }) => {
   const { isInstallable, isInstalled, platform, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
+
+  useOverlayBackClose(showGuide, () => setShowGuide(false), 'pwa-guide');
 
   if (isInstalled) {
     if (variant === 'compact') return null;

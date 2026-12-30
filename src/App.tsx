@@ -23,6 +23,7 @@ import { useRealClock } from './hooks/useRealClock';
 import { useTheme } from './hooks/useTheme';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useAutoUpdate } from './hooks/useAutoUpdate';
+import { useOverlayBackClose } from './hooks/useOverlayBackClose';
 import {
   addStashBag,
   clearMonthlyOverride,
@@ -63,6 +64,7 @@ import type {
   StashStorage,
   ToastMessage,
 } from './lib/types';
+import { getDayKey } from './lib/time';
 
 function GiotSuaApp() {
   const { nowMs, updateServerOffset } = useRealClock();
@@ -90,9 +92,123 @@ function GiotSuaApp() {
     getActiveDirectTimer()
   );
 
+  // Lifted filter states so swiping back restores exact sub-view context
+  const [historyFilterType, setHistoryFilterType] = useState<'all' | 'feed' | 'pump'>('all');
+  const [historySelectedDay, setHistorySelectedDay] = useState<string>(() => getDayKey(nowMs));
+  const [stashFilter, setStashFilter] = useState<'chilled' | 'frozen'>('chilled');
+
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const offsetMeasuredRef = useRef(false);
+  const mainRef = useRef<HTMLElement | null>(null);
+  const currentTabRef = useRef<AppTab>('dashboard');
+  currentTabRef.current = tab;
+  const tabScrollRef = useRef<Record<AppTab, number>>({
+    dashboard: 0,
+    stash: 0,
+    history: 0,
+    settings: 0,
+  });
+  const historyInitializedRef = useRef(false);
+
+  const restoreScrollPosition = useCallback((targetY: number) => {
+    const apply = () => {
+      if (mainRef.current) {
+        mainRef.current.scrollTop = targetY;
+      }
+    };
+    window.requestAnimationFrame(() => {
+      apply();
+      window.requestAnimationFrame(apply);
+    });
+    // One extra pass for async layout (e.g. Recharts in HistoryView)
+    window.setTimeout(() => {
+      if (mainRef.current && Math.abs(mainRef.current.scrollTop - targetY) > 8 && targetY > 0) {
+        apply();
+      }
+    }, 80);
+  }, []);
+
+  const navigateToTab = useCallback(
+    (nextTab: AppTab) => {
+      const prevTab = currentTabRef.current;
+      const curScroll = mainRef.current?.scrollTop ?? 0;
+
+      if (nextTab === prevTab) {
+        if (mainRef.current && curScroll > 0) {
+          mainRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+        return;
+      }
+
+      tabScrollRef.current[prevTab] = curScroll;
+      const curState =
+        window.history.state && typeof window.history.state === 'object'
+          ? window.history.state
+          : {};
+      // Stamp current history entry with its exact scroll position before leaving
+      window.history.replaceState(
+        { ...curState, __gsTab: prevTab, __gsScrollY: curScroll },
+        ''
+      );
+      const nextDepth = (typeof curState.__gsDepth === 'number' ? curState.__gsDepth : 0) + 1;
+      window.history.pushState(
+        { __gsTab: nextTab, __gsDepth: nextDepth, __gsScrollY: 0 },
+        ''
+      );
+      setTab(nextTab);
+      restoreScrollPosition(0);
+    },
+    [restoreScrollPosition]
+  );
+
+  // Initialize baseline history entry and handle edge-swipe Back between tabs
+  useEffect(() => {
+    if (!historyInitializedRef.current) {
+      historyInitializedRef.current = true;
+      const curState =
+        window.history.state && typeof window.history.state === 'object'
+          ? window.history.state
+          : {};
+      if (!curState.__gsTab) {
+        window.history.replaceState(
+          { ...curState, __gsTab: 'dashboard', __gsDepth: 0, __gsScrollY: 0 },
+          ''
+        );
+      }
+    }
+
+    const handlePopState = (ev: PopStateEvent) => {
+      const state = ev.state;
+      if (!state || typeof state !== 'object') return;
+      const targetTab = state.__gsTab as AppTab | undefined;
+      if (!targetTab || !['dashboard', 'stash', 'history', 'settings'].includes(targetTab)) {
+        return;
+      }
+      // Closing an overlay on the same tab: keep tab & exact scroll position untouched
+      if (targetTab === currentTabRef.current) {
+        return;
+      }
+      // Save current tab scroll in case user swipes forward
+      tabScrollRef.current[currentTabRef.current] = mainRef.current?.scrollTop ?? 0;
+      const targetScroll =
+        typeof state.__gsScrollY === 'number'
+          ? state.__gsScrollY
+          : tabScrollRef.current[targetTab] ?? 0;
+      setTab(targetTab);
+      restoreScrollPosition(targetScroll);
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [restoreScrollPosition]);
+
+  const handleCloseSheet = useCallback(() => {
+    setSheetOpen(false);
+    setEditingLog(null);
+  }, []);
+
+  useOverlayBackClose(sheetOpen, handleCloseSheet, 'quick-log');
 
   const { mode: themeMode, setMode: setThemeMode, cycleMode, isDark } = useTheme(
     nowMs,
@@ -181,7 +297,7 @@ function GiotSuaApp() {
         setSyncPending(logsPending || stashPending);
       },
       (err) => setFatalError(err.message),
-      250
+      500
     );
 
     const unsubStash = subscribeStash(
@@ -213,6 +329,8 @@ function GiotSuaApp() {
     setFamilyId(docData.familyId);
     setFamily(docData);
     setTab('dashboard');
+    tabScrollRef.current = { dashboard: 0, stash: 0, history: 0, settings: 0 };
+    window.history.replaceState({ __gsTab: 'dashboard', __gsDepth: 0, __gsScrollY: 0 }, '');
     setFatalError(null);
     offsetMeasuredRef.current = false;
   };
@@ -225,6 +343,8 @@ function GiotSuaApp() {
     setLogs([]);
     setStash([]);
     setTab('dashboard');
+    tabScrollRef.current = { dashboard: 0, stash: 0, history: 0, settings: 0 };
+    window.history.replaceState({ __gsTab: 'dashboard', __gsDepth: 0, __gsScrollY: 0 }, '');
     setFatalError(null);
     saveActiveDirectTimer(null);
     setActiveTimer(null);
@@ -475,7 +595,7 @@ function GiotSuaApp() {
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-12 flex items-center justify-between gap-4">
           <button
             type="button"
-            onClick={() => setTab('dashboard')}
+            onClick={() => navigateToTab('dashboard')}
             className="flex items-center gap-2 whitespace-nowrap shrink-0"
           >
             <Droplets className="w-5 h-5 text-[var(--primary)] shrink-0" />
@@ -488,7 +608,7 @@ function GiotSuaApp() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
+                onClick={() => navigateToTab(item.id)}
                 className={`py-1.5 border-b-2 transition whitespace-nowrap shrink-0 ${
                   tab === item.id
                     ? 'border-[var(--primary)] text-[var(--foreground)] font-semibold'
@@ -544,7 +664,7 @@ function GiotSuaApp() {
       </header>
 
       {/* Independent Scrollable Main Content */}
-      <main className="flex-1 min-h-0 w-full overflow-y-auto overscroll-y-contain">
+      <main ref={mainRef} className="flex-1 min-h-0 w-full overflow-y-auto overscroll-y-contain">
         <div className="w-full max-w-6xl mx-auto px-3.5 sm:px-6 pt-3.5 pb-6 lg:pb-12">
         {/* Desktop quick-log toolbar */}
         <div className="hidden lg:flex items-center justify-end gap-3 mb-5">
@@ -575,9 +695,9 @@ function GiotSuaApp() {
             activeTimer={activeTimer}
             onOpenQuickLog={handleOpenQuickLog}
             onEditLog={handleEditLog}
-            onOpenStash={() => setTab('stash')}
-            onOpenHistory={() => setTab('history')}
-            onOpenSettings={() => setTab('settings')}
+            onOpenStash={() => navigateToTab('stash')}
+            onOpenHistory={() => navigateToTab('history')}
+            onOpenSettings={() => navigateToTab('settings')}
           />
         )}
 
@@ -586,6 +706,8 @@ function GiotSuaApp() {
             stash={stash}
             nowMs={nowMs}
             caregiver={getSavedCaregiver()}
+            filter={stashFilter}
+            onChangeFilter={setStashFilter}
             onAddBag={handleAddStashBag}
             onUpdateBagVolume={handleUpdateBagVolume}
             onThawBag={handleThawBag}
@@ -600,6 +722,10 @@ function GiotSuaApp() {
             logs={logs}
             nowMs={nowMs}
             isDark={isDark}
+            filterType={historyFilterType}
+            onChangeFilterType={setHistoryFilterType}
+            selectedDay={historySelectedDay}
+            onChangeSelectedDay={setHistorySelectedDay}
             onEditLog={handleEditLog}
           />
         )}
@@ -639,7 +765,7 @@ function GiotSuaApp() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
+                onClick={() => navigateToTab(item.id)}
                 className={`flex flex-col items-center justify-center gap-0.5 transition ${
                   active ? 'text-[var(--primary)] font-semibold' : 'text-[var(--muted)]'
                 }`}
@@ -665,10 +791,7 @@ function GiotSuaApp() {
         onStartTimer={handleStartTimer}
         onStopTimer={handleStopTimer}
         onCancelTimer={handleCancelTimer}
-        onClose={() => {
-          setSheetOpen(false);
-          setEditingLog(null);
-        }}
+        onClose={handleCloseSheet}
         onSaveCreate={handleSaveCreate}
         onSaveEdit={handleSaveEdit}
         onDeleteLog={handleDeleteLog}

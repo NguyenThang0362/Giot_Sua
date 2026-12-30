@@ -12,6 +12,7 @@ import {
 import { MAX_STASH_ML, MAX_STASH_NOTE_LEN } from '../lib/constants';
 import { parseClampedInt, sanitizeNumericDraft } from '../lib/numberInput';
 import { TimeInput24 } from './TimeInput24';
+import { useOverlayBackClose } from '../hooks/useOverlayBackClose';
 import {
   formatDateInputValue,
   formatDateTimeShortVi,
@@ -24,6 +25,8 @@ interface Props {
   stash: StashBag[];
   nowMs: number;
   caregiver: string;
+  filter: 'chilled' | 'frozen';
+  onChangeFilter: (value: 'chilled' | 'frozen') => void;
   onAddBag: (input: {
     volumeMl: number;
     storage: StashStorage;
@@ -39,13 +42,14 @@ interface Props {
 export const StashView: React.FC<Props> = ({
   stash,
   nowMs,
+  filter,
+  onChangeFilter: setFilter,
   onAddBag,
   onUpdateBagVolume,
   onThawBag,
   onUseBag,
   onDeleteBag,
 }) => {
-  const [filter, setFilter] = useState<'chilled' | 'frozen'>('chilled');
   const [showAdd, setShowAdd] = useState(false);
   const [newVolumeDraft, setNewVolumeDraft] = useState('0');
   const [newVolumeError, setNewVolumeError] = useState('');
@@ -61,6 +65,10 @@ export const StashView: React.FC<Props> = ({
   const [editVolumeBag, setEditVolumeBag] = useState<StashBag | null>(null);
   const [editVolumeDraft, setEditVolumeDraft] = useState('');
   const [editVolumeError, setEditVolumeError] = useState('');
+
+  useOverlayBackClose(showAdd, () => setShowAdd(false), 'stash-add');
+  useOverlayBackClose(Boolean(editVolumeBag), () => setEditVolumeBag(null), 'stash-edit-vol');
+  useOverlayBackClose(Boolean(useDialogBag), () => setUseDialogBag(null), 'stash-use');
 
   const chilledBags = useMemo(
     () =>

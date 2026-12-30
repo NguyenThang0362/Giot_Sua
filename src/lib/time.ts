@@ -112,7 +112,7 @@ export function formatElapsedVi(elapsedMs: number): {
   }
   if (hours > 0) {
     return {
-      primary: `${hours}:${pad2(mins)}`,
+      primary: `${hours}g ${mins}p`,
       compact: `${hours}g ${mins}p`,
       isNegative,
     };
@@ -407,3 +407,28 @@ export function getStashExpiryInfo(
     remainingText: remMonths > 0 ? `${remMonths}th ${leftDays}n` : `${Math.max(1, Math.floor(remDays))}n`,
   };
 }
+
+const DIRECT_REMIND_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Nhắc "Chưa ghi phút" cho cữ ti mẹ trực tiếp (0 phút) chỉ trong vòng 24 giờ
+ * kể từ lúc nhập (và không nhắc lại với các cữ lịch sử cũ đã qua 24 giờ).
+ */
+export function shouldRemindDirectDuration(
+  log: {
+    type: string;
+    durationMin: number;
+    happenedAt: number;
+    createdAt?: { toMillis: () => number } | null;
+  },
+  nowMs: number
+): boolean {
+  if (log.type !== 'feed_direct' || log.durationMin > 0) return false;
+  if (nowMs - log.happenedAt >= DIRECT_REMIND_WINDOW_MS) return false;
+  const createdMs = log.createdAt && typeof log.createdAt.toMillis === 'function'
+    ? log.createdAt.toMillis()
+    : null;
+  if (createdMs !== null && nowMs - createdMs >= DIRECT_REMIND_WINDOW_MS) return false;
+  return true;
+}
+

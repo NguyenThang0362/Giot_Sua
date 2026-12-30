@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import {
   BarChart,
   Bar,
@@ -17,6 +17,7 @@ import {
   getDayKey,
   getEffectiveSchedule,
   getStartOfLocalDay,
+  shouldRemindDirectDuration,
 } from '../lib/time';
 
 interface Props {
@@ -24,6 +25,10 @@ interface Props {
   logs: CareLog[];
   nowMs: number;
   isDark: boolean;
+  filterType: 'all' | 'feed' | 'pump';
+  onChangeFilterType: (value: 'all' | 'feed' | 'pump') => void;
+  selectedDay: string;
+  onChangeSelectedDay: (value: string) => void;
   onEditLog: (log: CareLog) => void;
 }
 
@@ -45,10 +50,12 @@ export const HistoryView: React.FC<Props> = ({
   logs,
   nowMs,
   isDark,
+  filterType,
+  onChangeFilterType: setFilterType,
+  selectedDay,
+  onChangeSelectedDay: setSelectedDay,
   onEditLog,
 }) => {
-  const [filterType, setFilterType] = useState<'all' | 'feed' | 'pump'>('all');
-  const [selectedDay, setSelectedDay] = useState<string>(() => getDayKey(nowMs));
 
   const schedule = useMemo(() => getEffectiveSchedule(family, nowMs), [family, nowMs]);
 
@@ -116,6 +123,11 @@ export const HistoryView: React.FC<Props> = ({
     return last7DaysData.slice().reverse();
   }, [last7DaysData]);
 
+  const isSelectedInQuick7 = useMemo(
+    () => Boolean(selectedDay && dayButtons.some((d) => d.dayKey === selectedDay)),
+    [selectedDay, dayButtons]
+  );
+
   const pumpColor = isDark ? '#C97A63' : '#A5503C';
   const feedColor = isDark ? '#D98A3C' : '#B4651E';
   const axisColor = isDark ? '#A9947E' : '#6C5D50';
@@ -156,7 +168,7 @@ export const HistoryView: React.FC<Props> = ({
 
         <div className="h-52 w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={last7DaysData} margin={{ top: 8, right: 4, left: -18, bottom: 0 }}>
+            <BarChart data={last7DaysData} margin={{ top: 10, right: 8, left: 4, bottom: 0 }}>
               <XAxis
                 dataKey="label"
                 tick={{ fontSize: 11, fill: axisColor }}
@@ -167,7 +179,7 @@ export const HistoryView: React.FC<Props> = ({
                 tick={{ fontSize: 11, fill: axisColor }}
                 axisLine={false}
                 tickLine={false}
-                width={46}
+                width={38}
               />
               <Tooltip
                 cursor={{ fill: isDark ? 'rgba(239,227,210,0.06)' : 'rgba(36,28,22,0.05)' }}
@@ -227,6 +239,22 @@ export const HistoryView: React.FC<Props> = ({
           >
             Tất cả
           </button>
+          <label
+            className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold border transition whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+              selectedDay && !isSelectedInQuick7
+                ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
+                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]'
+            }`}
+          >
+            <Calendar className="w-3.5 h-3.5 shrink-0" />
+            <input
+              type="date"
+              value={selectedDay}
+              onChange={(e) => setSelectedDay(e.target.value)}
+              aria-label="Chọn ngày khác"
+              className="bg-transparent text-xs font-semibold font-mono-num focus:outline-none w-[112px] cursor-pointer"
+            />
+          </label>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -259,47 +287,59 @@ export const HistoryView: React.FC<Props> = ({
 
       {/* Selected Day Totals */}
       {selectedDay && (
-        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-5 py-3.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--muted)]">
-          <span>
-            Hút: <strong className="font-mono-num text-[var(--accent)]">{dayTotals.pumped} ml</strong>
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>
-            Bú bình sữa mẹ:{' '}
-            <strong className="font-mono-num text-[var(--primary)]">{dayTotals.fedMilk} ml</strong>
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>
-            Chênh lệch:{' '}
-            <strong
-              className={`font-mono-num ${
-                dayTotals.net >= 0 ? 'text-[var(--success)]' : 'text-[var(--warning)]'
-              }`}
-            >
-              {dayTotals.net > 0 ? `+${dayTotals.net}` : dayTotals.net} ml
-            </strong>
-          </span>
-          {dayTotals.formula > 0 && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>
-                Công thức:{' '}
-                <strong className="font-mono-num text-[var(--foreground)]">
-                  {dayTotals.formula} ml
-                </strong>
-              </span>
-            </>
-          )}
-          {dayTotals.directCount > 0 && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>
-                Bú trực tiếp:{' '}
-                <strong className="font-mono-num text-[var(--foreground)]">
-                  {dayTotals.directCount} cữ ({dayTotals.directMin}p)
-                </strong>
-              </span>
-            </>
+        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3.5 space-y-2.5">
+          <div className="flex items-baseline justify-between gap-2 pb-2.5 border-b border-[var(--border)]">
+            <span className="text-xs font-medium text-[var(--muted)]">Tổng bé bú bình trong ngày</span>
+            <span className="font-mono-num text-xl font-bold text-[var(--foreground)]">
+              {dayTotals.fedMilk + dayTotals.formula}
+              <span className="text-xs font-normal text-[var(--muted)] ml-1">ml</span>
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--muted)]">Sữa mẹ bú bình</span>
+              <strong className="font-mono-num text-[var(--primary)]">
+                {dayTotals.fedMilk} ml
+              </strong>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--muted)]">Sữa công thức</span>
+              <strong className="font-mono-num text-[var(--foreground)]">
+                {dayTotals.formula} ml
+              </strong>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--muted)]">Mẹ hút sữa</span>
+              <strong className="font-mono-num text-[var(--accent)]">
+                {dayTotals.pumped} ml
+              </strong>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--muted)]">Bú trực tiếp</span>
+              <strong className="font-mono-num text-[var(--foreground)]">
+                {dayTotals.directCount === 0
+                  ? '0 cữ'
+                  : dayTotals.directMin > 0
+                  ? `${dayTotals.directCount} cữ (${dayTotals.directMin}p)`
+                  : `${dayTotals.directCount} cữ`}
+              </strong>
+            </div>
+          </div>
+
+          {dayTotals.pumped > 0 && (
+            <p className="pt-2 border-t border-[var(--border)] text-xs text-[var(--muted)] flex items-center justify-between gap-2">
+              <span>So với sữa mẹ bé bú bình</span>
+              <strong
+                className={`font-mono-num font-semibold ${
+                  dayTotals.net >= 0 ? 'text-[var(--success)]' : 'text-[var(--warning)]'
+                }`}
+              >
+                {dayTotals.net >= 0
+                  ? `Dư +${dayTotals.net} ml`
+                  : `Hụt ${Math.abs(dayTotals.net)} ml`}
+              </strong>
+            </p>
           )}
         </div>
       )}
@@ -351,19 +391,25 @@ export const HistoryView: React.FC<Props> = ({
                     </div>
                   </div>
                   <div className="text-right shrink-0">
-                    <span
-                      className={`text-sm font-semibold ${
-                        log.type === 'pump' && log.amountMl === 0
-                          ? 'text-[var(--warning)] font-medium text-xs'
-                          : 'font-mono-num text-[var(--foreground)]'
-                      }`}
-                    >
-                      {log.type === 'feed_direct'
-                        ? `${log.durationMin} phút`
-                        : log.type === 'pump' && log.amountMl === 0
-                        ? 'Chưa ghi ml'
-                        : `${log.amountMl} ml`}
-                    </span>
+                    {log.type === 'feed_direct' ? (
+                      log.durationMin > 0 ? (
+                        <span className="text-sm font-semibold font-mono-num text-[var(--foreground)]">
+                          {log.durationMin} phút
+                        </span>
+                      ) : shouldRemindDirectDuration(log, nowMs) ? (
+                        <span className="text-xs font-medium text-[var(--warning)]">
+                          Chưa ghi phút
+                        </span>
+                      ) : null
+                    ) : log.type === 'pump' && log.amountMl === 0 ? (
+                      <span className="text-xs font-medium text-[var(--warning)]">
+                        Chưa ghi ml
+                      </span>
+                    ) : (
+                      <span className="text-sm font-semibold font-mono-num text-[var(--foreground)]">
+                        {log.amountMl} ml
+                      </span>
+                    )}
                     {log.type === 'pump' && (log.leftMl > 0 || log.rightMl > 0) && (
                       <span className="block text-[11px] font-mono-num text-[var(--muted)]">
                         T{log.leftMl} · P{log.rightMl}
