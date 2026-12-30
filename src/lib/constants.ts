@@ -21,8 +21,8 @@ export const THAWED_SHELF_LIFE_HOURS = 24; // Dùng trong 24h sau khi rã đông
 export const FROZEN_SHELF_LIFE_DAYS = 180; // 6 tháng ngăn đông tủ lạnh gia đình
 export const FROZEN_WARN_DAYS = 150; // Nhắc ưu tiên dùng từ tháng thứ 5
 
-export const BOTTLE_PRESETS_ML = [60, 90, 120, 150, 180, 210];
-export const PUMP_PRESETS_ML = [60, 90, 120, 150, 180, 240];
+export const BOTTLE_PRESETS_ML = [60, 80, 100, 120, 140, 160, 180, 200];
+export const PUMP_PRESETS_ML = [60, 80, 100, 120, 140, 160, 180, 200];
 export const DIRECT_PRESETS_MIN = [10, 15, 20, 25, 30];
 
 export interface AgeScheduleRecommendation {

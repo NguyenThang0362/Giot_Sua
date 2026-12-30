@@ -507,13 +507,13 @@ export const QuickLogSheet: React.FC<Props> = ({
                       <Plus className="w-4 h-4" />
                     </button>
                   </div>
-                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                  <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
                     {presetList.map((ml) => (
                       <button
                         key={ml}
                         type="button"
                         onClick={() => setAmountMl(ml)}
-                        className={`min-h-[42px] rounded-xl font-mono-num text-sm font-semibold border transition ${
+                        className={`min-h-[40px] rounded-xl font-mono-num text-xs sm:text-sm font-semibold border transition ${
                           amountMl === ml
                             ? type === 'pump'
                               ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
