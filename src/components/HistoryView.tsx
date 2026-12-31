@@ -405,13 +405,17 @@ export const HistoryView: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => onEditLog(log)}
-                  className="w-full min-h-[64px] px-5 py-3 flex items-center justify-between gap-4 hover:bg-[var(--surface-subtle)]/70 transition text-left"
+                  className={`w-full min-h-[64px] px-5 py-3 flex items-center justify-between gap-4 transition text-left ${
+                    log.type === 'pump'
+                      ? 'bg-[var(--accent-soft)]/50 hover:bg-[var(--accent-soft)]/80 active:bg-[var(--accent-soft)]/85 dark:bg-[var(--accent-soft)]/60 dark:hover:bg-[var(--accent-soft)]/85'
+                      : 'hover:bg-[var(--surface-subtle)]/70'
+                  }`}
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
                     <div
                       className={`w-9 h-9 flex items-center justify-center shrink-0 ${
                         log.type === 'pump'
-                          ? 'rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]'
+                          ? 'rounded-xl bg-[var(--surface)] border border-[var(--accent)]/25 text-[var(--accent)]'
                           : isFormula
                           ? 'rounded-full bg-[var(--surface-subtle)] text-[var(--muted)]'
                           : 'rounded-full bg-[var(--primary-soft)] text-[var(--primary)]'
