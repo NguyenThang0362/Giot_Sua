@@ -12,6 +12,8 @@ export const MAX_STASH_ML = 1000;
 export const MAX_STASH_USED_ML = 2000;
 export const MAX_STASH_USED_COUNT = 50;
 export const MAX_DURATION_MIN = 240;
+export const MAX_MERGE_WINDOW_MS = 15 * 60 * 1000;
+export const MAX_STASH_SPLITS = 5;
 
 export const DEFAULT_NIGHT_START_HOUR = 21;
 export const DEFAULT_NIGHT_END_HOUR = 6;

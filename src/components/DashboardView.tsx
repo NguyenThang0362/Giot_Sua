@@ -770,6 +770,7 @@ export const DashboardView: React.FC<Props> = ({
           <ul className="divide-y divide-[var(--border)]">
             {recentLogs.map((log) => {
               const pumpInfo = getPumpLogDisplayFromStash(log, stashBySourceLogId);
+              const isFormula = log.type === 'feed_bottle' && log.milkSource === 'formula';
               return (
               <li key={log.id}>
                 <button
@@ -779,10 +780,12 @@ export const DashboardView: React.FC<Props> = ({
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div
-                      className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                      className={`w-8 h-8 flex items-center justify-center shrink-0 ${
                         log.type === 'pump'
-                          ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                          : 'bg-[var(--primary-soft)] text-[var(--primary)]'
+                          ? 'rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : isFormula
+                          ? 'rounded-full bg-[var(--surface-subtle)] text-[var(--muted)]'
+                          : 'rounded-full bg-[var(--primary-soft)] text-[var(--primary)]'
                       }`}
                     >
                       {log.type === 'pump' ? (

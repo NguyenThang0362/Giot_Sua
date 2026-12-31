@@ -25,6 +25,7 @@ import {
   formatStopwatch,
   formatTimeInputValue,
 } from '../lib/time';
+import { getLogStashSplits } from '../lib/stash';
 import { getSavedCaregiver, saveCaregiver } from '../lib/storage';
 import type {
   ActiveDirectTimer,
@@ -107,6 +108,9 @@ export const QuickLogSheet: React.FC<Props> = ({
   onDeleteLog,
 }) => {
   const isEditing = Boolean(editingLog);
+  const isMultiBagFeed = Boolean(
+    editingLog?.type === 'feed_bottle' && getLogStashSplits(editingLog).length >= 2
+  );
 
   const [type, setType] = useState<LogType>(initialType);
   const [amountMl, setAmountMl] = useState<number>(120);
@@ -485,8 +489,9 @@ export const QuickLogSheet: React.FC<Props> = ({
                     <div className="flex items-center justify-center gap-3 py-0.5">
                       <button
                         type="button"
+                        disabled={isMultiBagFeed}
                         onClick={() => setAmountValue(amountMl - 5)}
-                        className="min-h-[46px] min-w-[54px] rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-center gap-0.5 font-mono-num text-xs font-semibold hover:opacity-90 active:scale-95 transition"
+                        className="min-h-[46px] min-w-[54px] rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-center gap-0.5 font-mono-num text-xs font-semibold hover:opacity-90 active:scale-95 transition disabled:opacity-45"
                         aria-label="Giảm 5 ml"
                       >
                         <Minus className="w-3.5 h-3.5" />
@@ -497,6 +502,7 @@ export const QuickLogSheet: React.FC<Props> = ({
                           type="text"
                           inputMode="numeric"
                           pattern="[0-9]*"
+                          disabled={isMultiBagFeed}
                           value={amountDraft}
                           onFocus={(e) => e.currentTarget.select()}
                           onChange={(e) => {
@@ -513,42 +519,52 @@ export const QuickLogSheet: React.FC<Props> = ({
                             setAmountValue(clamped);
                           }}
                           aria-label="Lượng sữa ml"
-                          className="w-24 min-h-[48px] text-center font-mono-num text-3xl font-semibold rounded-2xl border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] focus:border-[var(--primary)]"
+                          className="w-24 min-h-[48px] text-center font-mono-num text-3xl font-semibold rounded-2xl border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] focus:border-[var(--primary)] disabled:opacity-65"
                         />
                         <span className="text-sm text-[var(--muted)]">ml</span>
                       </div>
                       <button
                         type="button"
+                        disabled={isMultiBagFeed}
                         onClick={() => setAmountValue(amountMl + 5)}
-                        className="min-h-[46px] min-w-[54px] rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-center gap-0.5 font-mono-num text-xs font-semibold hover:opacity-90 active:scale-95 transition"
+                        className="min-h-[46px] min-w-[54px] rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-center gap-0.5 font-mono-num text-xs font-semibold hover:opacity-90 active:scale-95 transition disabled:opacity-45"
                         aria-label="Tăng 5 ml"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>5</span>
                       </button>
                     </div>
-                    <p className="text-center text-[11px] text-[var(--muted)]">
-                      Chạm vào ô số để gõ số lẻ bất kỳ
-                    </p>
+                    {isMultiBagFeed ? (
+                      <p className="text-center text-xs text-[var(--muted)] leading-snug pt-0.5">
+                        Cữ này pha từ nhiều túi — để đổi số ml hãy xóa rồi lấy lại từng túi để kho
+                        không lệch.
+                      </p>
+                    ) : (
+                      <p className="text-center text-[11px] text-[var(--muted)]">
+                        Chạm vào ô số để gõ số lẻ bất kỳ
+                      </p>
+                    )}
                   </div>
-                  <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
-                    {presetList.map((ml) => (
-                      <button
-                        key={ml}
-                        type="button"
-                        onClick={() => setAmountValue(ml)}
-                        className={`min-h-[40px] rounded-xl font-mono-num text-xs sm:text-sm font-semibold border transition ${
-                          amountMl === ml
-                            ? type === 'pump'
-                              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                              : 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
-                            : 'border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--surface-subtle)]'
-                        }`}
-                      >
-                        {ml}
-                      </button>
-                    ))}
-                  </div>
+                  {!isMultiBagFeed && (
+                    <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
+                      {presetList.map((ml) => (
+                        <button
+                          key={ml}
+                          type="button"
+                          onClick={() => setAmountValue(ml)}
+                          className={`min-h-[40px] rounded-xl font-mono-num text-xs sm:text-sm font-semibold border transition ${
+                            amountMl === ml
+                              ? type === 'pump'
+                                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                                : 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
+                              : 'border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--surface-subtle)]'
+                          }`}
+                        >
+                          {ml}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {type === 'pump' && effectiveTotalMl === 0 && (
                     <p className="text-center text-xs text-[var(--warning)] leading-snug">
                       Để 0 ml nếu chưa đo — app sẽ nhắc điền bổ sung khi lấy túi ra dùng.
@@ -688,8 +704,9 @@ export const QuickLogSheet: React.FC<Props> = ({
                   <button
                     key={src.id}
                     type="button"
+                    disabled={isMultiBagFeed}
                     onClick={() => setMilkSource(src.id)}
-                    className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-semibold border transition whitespace-nowrap ${
+                    className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-semibold border transition whitespace-nowrap disabled:opacity-50 ${
                       milkSource === src.id
                         ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
                         : 'border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]'

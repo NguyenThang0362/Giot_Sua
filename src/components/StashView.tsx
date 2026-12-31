@@ -20,10 +20,12 @@ import { useOverlayBackClose } from '../hooks/useOverlayBackClose';
 import {
   formatDateInputValue,
   formatDateTimeShortVi,
+  formatTime24,
   formatTimeInputValue,
   getStashExpiryInfo,
 } from '../lib/time';
 import {
+  findNearestMergeCandidate,
   getBagClosedAtMs,
   getBagOriginalMl,
   getBagRemainingMl,
@@ -33,10 +35,11 @@ import {
   isBagOpenPartial,
   sortAvailableBagsFifo,
 } from '../lib/stash';
-import type { StashBag, StashStorage } from '../lib/types';
+import type { CareLog, StashBag, StashStorage } from '../lib/types';
 
 interface Props {
   stash: StashBag[];
+  logs: CareLog[];
   nowMs: number;
   caregiver: string;
   filter: 'chilled' | 'frozen';
@@ -55,7 +58,12 @@ interface Props {
   onThawBag: (bag: StashBag) => Promise<void>;
   onDrawFromBag: (
     bag: StashBag,
-    input: { amountMl: number; keepBagRemaining: boolean; happenedAt: number }
+    input: {
+      amountMl: number;
+      keepBagRemaining: boolean;
+      happenedAt: number;
+      mergeIntoLog?: CareLog | null;
+    }
   ) => Promise<void>;
   onUseBag: (bag: StashBag, alsoLogFeed: boolean, volumeMl?: number) => Promise<void>;
   onRestoreBag: (bag: StashBag) => Promise<void>;
@@ -64,6 +72,7 @@ interface Props {
 
 export const StashView: React.FC<Props> = ({
   stash,
+  logs,
   nowMs,
   filter,
   onChangeFilter: setFilter,
@@ -95,6 +104,7 @@ export const StashView: React.FC<Props> = ({
   const [useShowCustomTime, setUseShowCustomTime] = useState(false);
   const [useDate, setUseDate] = useState(() => formatDateInputValue(nowMs));
   const [useTime, setUseTime] = useState(() => formatTimeInputValue(nowMs));
+  const [useMergeWithRecent, setUseMergeWithRecent] = useState(true);
   const [editVolumeBag, setEditVolumeBag] = useState<StashBag | null>(null);
   const [editVolumeMode, setEditVolumeMode] = useState<'remaining' | 'total'>('remaining');
   const [editVolumeDraft, setEditVolumeDraft] = useState('');
@@ -560,6 +570,7 @@ export const StashView: React.FC<Props> = ({
                         setUseShowCustomTime(false);
                         setUseDate(formatDateInputValue(nowMs));
                         setUseTime(formatTimeInputValue(nowMs));
+                        setUseMergeWithRecent(true);
                       }}
                       className="min-h-[40px] px-3 rounded-xl bg-[var(--primary-soft)] text-[var(--primary)] text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 whitespace-nowrap"
                     >
@@ -1095,48 +1106,97 @@ export const StashView: React.FC<Props> = ({
                 )}
               </div>
 
-              {useVolumeError && (
-                <p className="text-xs text-[var(--danger)]">{useVolumeError}</p>
-              )}
+              {(() => {
+                const candidateTime = resolveHappenedAt();
+                const mergeCandidate =
+                  drawMl > 0 ? findNearestMergeCandidate(logs, candidateTime) : null;
+                const willMerge = Boolean(mergeCandidate && useMergeWithRecent);
 
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  disabled={modalSaving}
-                  onClick={async () => {
-                    const target = useDialogBag;
-                    if (drawMl <= 0) {
-                      setUseVolumeError('Nhập số ml bé bú để ghi cữ (lớn hơn 0 ml).');
-                      return;
-                    }
-                    const happenedAt = resolveHappenedAt();
-                    if (happenedAt > nowMs + 10 * 60 * 1000) {
-                      setUseVolumeError('Mốc giờ bé bú không thể ở tương lai.');
-                      return;
-                    }
-                    setModalSaving(true);
-                    setUseVolumeError('');
-                    try {
-                      await onDrawFromBag(target, {
-                        amountMl: drawMl,
-                        keepBagRemaining: useKeepRemaining,
-                        happenedAt,
-                      });
-                      setUseDialogBag(null);
-                    } catch (err) {
-                      setUseVolumeError(
-                        err instanceof Error && !err.message.startsWith('{')
-                          ? err.message
-                          : 'Không thể cập nhật túi sữa. Vui lòng thử lại.'
-                      );
-                    } finally {
-                      setModalSaving(false);
-                    }
-                  }}
-                  className="w-full min-h-[48px] rounded-2xl bg-[var(--primary)] text-[#FFF9F2] text-sm font-semibold disabled:opacity-60"
-                >
-                  {modalSaving ? 'Đang lưu...' : 'Lưu cữ bé bú & trừ kho'}
-                </button>
+                return (
+                  <>
+                    {mergeCandidate && (
+                      <label className="flex items-start gap-2.5 rounded-2xl border border-[var(--primary)]/35 bg-[var(--primary-soft)]/55 px-3.5 py-2.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={useMergeWithRecent}
+                          onChange={(e) => setUseMergeWithRecent(e.target.checked)}
+                          className="mt-0.5 w-4 h-4 accent-[var(--primary)] shrink-0"
+                        />
+                        <span className="min-w-0 text-xs leading-snug">
+                          <span className="block font-semibold text-[var(--foreground)]">
+                            Gộp vào cữ{' '}
+                            <span className="font-mono-num">
+                              {formatTime24(mergeCandidate.happenedAt)}
+                            </span>{' '}
+                            · {mergeCandidate.milkSource === 'frozen' ? 'Trữ đông' : 'Trữ mát'} (
+                            <span className="font-mono-num">{mergeCandidate.amountMl} ml</span>)
+                          </span>
+                          <span className="block text-[11px] text-[var(--muted)] mt-0.5">
+                            {useMergeWithRecent ? (
+                              <>
+                                Sau khi gộp: 1 cữ duy nhất{' '}
+                                <strong className="font-mono-num text-[var(--primary)]">
+                                  {mergeCandidate.amountMl + drawMl} ml
+                                </strong>
+                              </>
+                            ) : (
+                              'Sẽ lưu thành một cữ bú riêng mới.'
+                            )}
+                          </span>
+                        </span>
+                      </label>
+                    )}
+
+                    {useVolumeError && (
+                      <p className="text-xs text-[var(--danger)]">{useVolumeError}</p>
+                    )}
+
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        disabled={modalSaving}
+                        onClick={async () => {
+                          const target = useDialogBag;
+                          if (drawMl <= 0) {
+                            setUseVolumeError('Nhập số ml bé bú để ghi cữ (lớn hơn 0 ml).');
+                            return;
+                          }
+                          const happenedAt = resolveHappenedAt();
+                          if (happenedAt > nowMs + 10 * 60 * 1000) {
+                            setUseVolumeError('Mốc giờ bé bú không thể ở tương lai.');
+                            return;
+                          }
+                          const freshCandidate = useMergeWithRecent
+                            ? findNearestMergeCandidate(logs, happenedAt)
+                            : null;
+                          setModalSaving(true);
+                          setUseVolumeError('');
+                          try {
+                            await onDrawFromBag(target, {
+                              amountMl: drawMl,
+                              keepBagRemaining: useKeepRemaining,
+                              happenedAt,
+                              mergeIntoLog: freshCandidate,
+                            });
+                            setUseDialogBag(null);
+                          } catch (err) {
+                            setUseVolumeError(
+                              err instanceof Error && !err.message.startsWith('{')
+                                ? err.message
+                                : 'Không thể cập nhật túi sữa. Vui lòng thử lại.'
+                            );
+                          } finally {
+                            setModalSaving(false);
+                          }
+                        }}
+                        className="w-full min-h-[48px] rounded-2xl bg-[var(--primary)] text-[#FFF9F2] text-sm font-semibold disabled:opacity-60"
+                      >
+                        {modalSaving
+                          ? 'Đang lưu...'
+                          : willMerge && mergeCandidate
+                          ? `Lưu & gộp thành ${mergeCandidate.amountMl + drawMl} ml`
+                          : 'Lưu cữ bé bú & trừ kho'}
+                      </button>
                 <button
                   type="button"
                   disabled={modalSaving}
@@ -1166,6 +1226,9 @@ export const StashView: React.FC<Props> = ({
                   Hủy
                 </button>
               </div>
+                  </>
+                );
+              })()}
             </div>
           </div>
         );

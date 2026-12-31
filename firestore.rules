@@ -69,6 +69,17 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidStashBagSplits(val) {
+      return val is list
+        && val.size() >= 1
+        && val.size() <= 5
+        && val[0] is map
+        && val[0].keys().hasAll(['bagId', 'amountMl'])
+        && val[0].keys().hasOnly(['bagId', 'amountMl'])
+        && isValidId(val[0].bagId)
+        && val[0].amountMl is int && val[0].amountMl >= 1 && val[0].amountMl <= 2000;
+    }
+
     function isValidCareLog(data) {
       return data.keys().hasAll([
           'type',
@@ -95,6 +106,7 @@ service cloud.firestore {
           'side',
           'milkSource',
           'stashBagId',
+          'stashBagSplits',
           'caregiver',
           'note',
           'createdAt',
@@ -109,6 +121,7 @@ service cloud.firestore {
         && data.side in ['left', 'right', 'both']
         && data.milkSource in ['fresh', 'chilled', 'frozen', 'formula']
         && isValidOptionalId(data.stashBagId)
+        && (!('stashBagSplits' in data) || isValidStashBagSplits(data.stashBagSplits))
         && data.caregiver is string && data.caregiver.size() >= 1 && data.caregiver.size() <= 24
         && data.note is string && data.note.size() <= 200
         && data.createdAt is timestamp
@@ -210,6 +223,7 @@ service cloud.firestore {
             'side',
             'milkSource',
             'stashBagId',
+            'stashBagSplits',
             'caregiver',
             'note',
             'updatedAt'

@@ -28,6 +28,11 @@ export interface FamilyDoc {
   updatedAt?: Timestamp | null;
 }
 
+export interface StashBagSplit {
+  bagId: string;
+  amountMl: number;
+}
+
 export interface CareLog {
   id: string;
   type: LogType;
@@ -39,6 +44,7 @@ export interface CareLog {
   side: FeedSide;
   milkSource: MilkSource;
   stashBagId: string;
+  stashBagSplits?: StashBagSplit[];
   caregiver: string;
   note: string;
   createdAt?: Timestamp | null;

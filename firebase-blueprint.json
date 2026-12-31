@@ -107,7 +107,11 @@
         "stashBagId": {
           "type": "string",
           "maxLength": 128,
-          "description": "ID túi sữa kho liên kết (nếu có)."
+          "description": "ID túi sữa kho liên kết đầu tiên (nếu có)."
+        },
+        "stashBagSplits": {
+          "type": "array",
+          "description": "Tùy chọn: chi tiết lượng sữa lấy từ từng túi khi gộp nhiều túi trong cùng 1 cữ bú ([{ bagId, amountMl }], tối đa 5 túi)."
         },
         "caregiver": {
           "type": "string",

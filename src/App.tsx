@@ -30,7 +30,9 @@ import {
   createCareLogAtomic,
   deleteCareLogAtomic,
   deleteStashBag,
+  drawFromBagAndMergeAtomic,
   markStashBagUsed,
+  mergeCareLogsAtomic,
   restoreCareLogAtomic,
   restoreStashBag,
   saveMonthlyOverride,
@@ -38,6 +40,7 @@ import {
   subscribeLogs,
   subscribeStash,
   thawStashBag,
+  undoMergeCareLogsAtomic,
   updateCareLog,
   updateFamilyProfile,
   updateStashBagVolume,
@@ -459,13 +462,15 @@ function GiotSuaApp() {
 
   const handleDeleteLog = async (log: CareLog) => {
     if (!familyId) return;
-    const { restoredBag, removedBag, previousBagSnapshot } = await deleteCareLogAtomic(
+    const { restoredBag, removedBag, previousBagSnapshots } = await deleteCareLogAtomic(
       familyId,
       log,
       stash
     );
     const extra = restoredBag
-      ? ' · Đã hoàn trả vào kho'
+      ? previousBagSnapshots.length >= 2
+        ? ` · Đã hoàn trả ${previousBagSnapshots.length} túi`
+        : ' · Đã hoàn trả vào kho'
       : removedBag
       ? ' · Đã gỡ túi chưa dùng'
       : '';
@@ -476,7 +481,7 @@ function GiotSuaApp() {
         void restoreCareLogAtomic(
           familyId,
           log,
-          restoredBag || removedBag ? previousBagSnapshot : null
+          restoredBag || removedBag ? previousBagSnapshots : null
         );
       },
     });
@@ -537,9 +542,35 @@ function GiotSuaApp() {
 
   const handleDrawFromBag = async (
     bag: StashBag,
-    input: { amountMl: number; keepBagRemaining: boolean; happenedAt: number }
+    input: {
+      amountMl: number;
+      keepBagRemaining: boolean;
+      happenedAt: number;
+      mergeIntoLog?: CareLog | null;
+    }
   ) => {
     if (!familyId) return;
+    if (input.mergeIntoLog) {
+      const merged = await drawFromBagAndMergeAtomic(
+        familyId,
+        bag,
+        input.mergeIntoLog,
+        input
+      );
+      const offlineSuffix = merged.usedOfflineFallback
+        ? ' · Đang ngoại tuyến, sẽ đồng bộ sau'
+        : '';
+      const bagMsg = merged.bagClosed
+        ? ' · Đã đóng túi kho'
+        : merged.remainingMl > 0
+        ? ` · Túi còn ${merged.remainingMl} ml`
+        : ` · Túi giữ ${merged.bagUsedMl} + ? ml`;
+      showToast(`Đã gộp thành 1 cữ ${merged.totalMl} ml${bagMsg}${offlineSuffix}`, {
+        tone: merged.usedOfflineFallback ? 'warning' : 'success',
+      });
+      return;
+    }
+
     const result = await createCareLogAtomic(familyId, {
       type: 'feed_bottle',
       happenedAt: input.happenedAt,
@@ -566,6 +597,31 @@ function GiotSuaApp() {
     showToast(`Đã ghi bé bú ${input.amountMl} ml${bagMsg}${offlineSuffix}`, {
       tone: result.usedOfflineFallback ? 'warning' : 'success',
     });
+  };
+
+  const handleMergeLogs = async (earlier: CareLog, later: CareLog) => {
+    if (!familyId) return;
+    try {
+      const { mergedLog, removedLog, previousEarlier } = await mergeCareLogsAtomic(
+        familyId,
+        earlier,
+        later
+      );
+      showToast(`Đã gộp thành 1 cữ ${mergedLog.amountMl} ml`, {
+        tone: 'success',
+        undoLabel: 'Hoàn tác',
+        onUndo: () => {
+          void undoMergeCareLogsAtomic(familyId, previousEarlier, removedLog);
+        },
+      });
+    } catch (err) {
+      showToast(
+        err instanceof Error && !err.message.startsWith('{')
+          ? err.message
+          : 'Không thể gộp hai cữ này. Vui lòng thử lại.',
+        { tone: 'danger' }
+      );
+    }
   };
 
   const handleUseBag = async (bag: StashBag, alsoLogFeed: boolean, volumeMl?: number) => {
@@ -798,6 +854,7 @@ function GiotSuaApp() {
         {tab === 'stash' && (
           <StashView
             stash={stash}
+            logs={logs}
             nowMs={nowMs}
             caregiver={getSavedCaregiver()}
             filter={stashFilter}
@@ -824,6 +881,7 @@ function GiotSuaApp() {
             selectedDay={historySelectedDay}
             onChangeSelectedDay={setHistorySelectedDay}
             onEditLog={handleEditLog}
+            onMergeLogs={handleMergeLogs}
           />
         )}
 

@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   BarChart,
   Bar,
@@ -12,6 +12,7 @@ import { Baby, Droplets, Calendar } from 'lucide-react';
 import type { CareLog, FamilyDoc, StashBag } from '../lib/types';
 import {
   buildStashBySourceLogId,
+  findAdjacentMergePairs,
   getPumpLogDisplayFromStash,
 } from '../lib/stash';
 import {
@@ -35,6 +36,7 @@ interface Props {
   selectedDay: string;
   onChangeSelectedDay: (value: string) => void;
   onEditLog: (log: CareLog) => void;
+  onMergeLogs?: (earlier: CareLog, later: CareLog) => Promise<void>;
 }
 
 const SOURCE_LABELS: Record<CareLog['milkSource'], string> = {
@@ -61,7 +63,9 @@ export const HistoryView: React.FC<Props> = ({
   selectedDay,
   onChangeSelectedDay: setSelectedDay,
   onEditLog,
+  onMergeLogs,
 }) => {
+  const [mergingPairKey, setMergingPairKey] = useState<string | null>(null);
   const schedule = useMemo(() => getEffectiveSchedule(family, nowMs), [family, nowMs]);
   const stashBySourceLogId = useMemo(() => buildStashBySourceLogId(stash), [stash]);
 
@@ -147,7 +151,12 @@ export const HistoryView: React.FC<Props> = ({
     [selectedDay, dayButtons]
   );
 
-  const pumpColor = isDark ? '#C97A63' : '#A5503C';
+  const mergeSuggestions = useMemo(
+    () => (onMergeLogs ? findAdjacentMergePairs(filteredLogs) : new Map()),
+    [filteredLogs, onMergeLogs]
+  );
+
+  const pumpColor = isDark ? '#73B091' : '#3F7A5E';
   const feedColor = isDark ? '#D98A3C' : '#B4651E';
   const axisColor = isDark ? '#A9947E' : '#6C5D50';
   const surfaceBg = isDark ? '#1E1814' : '#FFFFFF';
@@ -387,8 +396,12 @@ export const HistoryView: React.FC<Props> = ({
           <ul className="divide-y divide-[var(--border)]">
             {filteredLogs.map((log) => {
               const pumpInfo = getPumpLogDisplayFromStash(log, stashBySourceLogId);
+              const isFormula = log.type === 'feed_bottle' && log.milkSource === 'formula';
+              const mergeSuggestion = mergeSuggestions.get(log.id);
+              const isMergingThis = mergingPairKey === log.id;
               return (
-              <li key={log.id}>
+              <React.Fragment key={log.id}>
+              <li>
                 <button
                   type="button"
                   onClick={() => onEditLog(log)}
@@ -396,10 +409,12 @@ export const HistoryView: React.FC<Props> = ({
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
                     <div
-                      className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
+                      className={`w-9 h-9 flex items-center justify-center shrink-0 ${
                         log.type === 'pump'
-                          ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                          : 'bg-[var(--primary-soft)] text-[var(--primary)]'
+                          ? 'rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : isFormula
+                          ? 'rounded-full bg-[var(--surface-subtle)] text-[var(--muted)]'
+                          : 'rounded-full bg-[var(--primary-soft)] text-[var(--primary)]'
                       }`}
                     >
                       {log.type === 'pump' ? (
@@ -462,6 +477,33 @@ export const HistoryView: React.FC<Props> = ({
                   </div>
                 </button>
               </li>
+              {mergeSuggestion && onMergeLogs && (
+                <li className="px-5 py-2 bg-[var(--background)]/75 flex items-center justify-between gap-3">
+                  <span className="text-xs text-[var(--muted)]">
+                    Hai cữ sát giờ · Gộp thành 1 cữ{' '}
+                    <strong className="font-mono-num text-[var(--foreground)]">
+                      {mergeSuggestion.totalMl} ml
+                    </strong>
+                    ?
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isMergingThis}
+                    onClick={async () => {
+                      setMergingPairKey(log.id);
+                      try {
+                        await onMergeLogs(mergeSuggestion.earlier, mergeSuggestion.later);
+                      } finally {
+                        setMergingPairKey((cur) => (cur === log.id ? null : cur));
+                      }
+                    }}
+                    className="min-h-[30px] px-3 rounded-lg bg-[var(--primary-soft)] text-[var(--primary)] text-xs font-semibold hover:opacity-90 disabled:opacity-60 whitespace-nowrap shrink-0"
+                  >
+                    {isMergingThis ? 'Đang gộp...' : 'Gộp'}
+                  </button>
+                </li>
+              )}
+              </React.Fragment>
               );
             })}
           </ul>

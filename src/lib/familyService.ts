@@ -29,14 +29,17 @@ import {
   MAX_SIDE_ML,
   MAX_STASH_ML,
   MAX_STASH_NOTE_LEN,
+  MAX_STASH_SPLITS,
   MAX_STASH_USED_COUNT,
   MAX_STASH_USED_ML,
 } from './constants';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
+  formatSplitsNote,
   getBagOriginalMl,
   getBagUsedCount,
   getBagUsedMl,
+  getLogStashSplits,
 } from './stash';
 import type {
   CareLog,
@@ -46,6 +49,7 @@ import type {
   MilkSource,
   MonthlyOverride,
   StashBag,
+  StashBagSplit,
   StashStorage,
 } from './types';
 
@@ -247,6 +251,16 @@ export function subscribeLogs(
           side: (raw.side as FeedSide) || 'both',
           milkSource: (raw.milkSource as MilkSource) || 'fresh',
           stashBagId: typeof raw.stashBagId === 'string' ? raw.stashBagId : '',
+          stashBagSplits: Array.isArray(raw.stashBagSplits)
+            ? (raw.stashBagSplits as StashBagSplit[]).filter(
+                (s) =>
+                  s &&
+                  typeof s.bagId === 'string' &&
+                  s.bagId.length > 0 &&
+                  typeof s.amountMl === 'number' &&
+                  s.amountMl > 0
+              )
+            : undefined,
           caregiver: typeof raw.caregiver === 'string' ? raw.caregiver : 'Mẹ',
           note: typeof raw.note === 'string' ? raw.note : '',
           createdAt: raw.createdAt ?? null,
@@ -815,7 +829,17 @@ export async function updateCareLog(
     updatedAt: serverTimestamp(),
   };
 
-  if (existingLog?.stashBagId && allStash) {
+  const existingSplits = existingLog ? getLogStashSplits(existingLog) : [];
+  const isMultiBagFeed = Boolean(
+    existingLog?.type === 'feed_bottle' && existingSplits.length >= 2
+  );
+  if (isMultiBagFeed && existingLog) {
+    // Keep amountMl, milkSource, stashBagId & stashBagSplits untouched to prevent stash desync
+    logUpdate.amountMl = clampInt(existingLog.amountMl, 0, MAX_AMOUNT_ML);
+    logUpdate.milkSource = existingLog.milkSource;
+  }
+
+  if (!isMultiBagFeed && existingLog?.stashBagId && allStash) {
     const linked = allStash.find((b) => b.id === existingLog.stashBagId);
     if (linked) {
       const bagRef = doc(db, 'families', familyId, 'stash', linked.id);
@@ -940,7 +964,7 @@ export async function deleteCareLogAtomic(
 ): Promise<{
   restoredBag: boolean;
   removedBag: boolean;
-  previousBagSnapshot: StashBag | null;
+  previousBagSnapshots: StashBag[];
 }> {
   const batch = writeBatch(db);
   const logRef = doc(db, 'families', familyId, 'logs', log.id);
@@ -948,41 +972,55 @@ export async function deleteCareLogAtomic(
 
   let restoredBag = false;
   let removedBag = false;
-  let previousBagSnapshot: StashBag | null = null;
+  const previousBagSnapshots: StashBag[] = [];
 
-  if (log.type === 'feed_bottle' && log.stashBagId) {
-    const linked = allStash.find((b) => b.id === log.stashBagId);
-    if (linked) {
-      const prevUsed = getBagUsedMl(linked);
-      const prevCount = getBagUsedCount(linked);
-      const prevOrig = getBagOriginalMl(linked);
-      const bagRef = doc(db, 'families', familyId, 'stash', linked.id);
+  if (log.type === 'feed_bottle') {
+    const splits = getLogStashSplits(log);
+    if (splits.length > 0) {
+      // Aggregate by bagId in case the same bag was drawn twice into the same merged feed
+      const refundByBag = new Map<string, { amountMl: number; draws: number }>();
+      for (const s of splits) {
+        const cur = refundByBag.get(s.bagId) || { amountMl: 0, draws: 0 };
+        refundByBag.set(s.bagId, {
+          amountMl: cur.amountMl + Math.max(0, s.amountMl),
+          draws: cur.draws + 1,
+        });
+      }
 
-      if (prevUsed > 0 || prevCount > 0) {
-        previousBagSnapshot = linked;
-        const nextUsed = Math.max(0, prevUsed - Math.max(0, log.amountMl || 0));
-        const nextCount = Math.max(0, prevCount - 1);
-        const nextRemaining = prevOrig > 0 ? Math.max(0, prevOrig - nextUsed) : 0;
-        batch.update(bagRef, {
-          status: 'available',
-          usedAt: 0,
-          usedLogId: linked.usedLogId === log.id ? '' : linked.usedLogId,
-          volumeMl: clampInt(nextRemaining, 0, MAX_STASH_ML),
-          originalVolumeMl: prevOrig,
-          usedMl: nextUsed,
-          usedCount: nextCount,
-          updatedAt: serverTimestamp(),
-        });
-        restoredBag = true;
-      } else if (linked.status === 'used' && linked.usedLogId === log.id) {
-        previousBagSnapshot = linked;
-        batch.update(bagRef, {
-          status: 'available',
-          usedAt: 0,
-          usedLogId: '',
-          updatedAt: serverTimestamp(),
-        });
-        restoredBag = true;
+      for (const [bagId, refund] of refundByBag.entries()) {
+        const linked = allStash.find((b) => b.id === bagId);
+        if (!linked) continue;
+        const prevUsed = getBagUsedMl(linked);
+        const prevCount = getBagUsedCount(linked);
+        const prevOrig = getBagOriginalMl(linked);
+        const bagRef = doc(db, 'families', familyId, 'stash', linked.id);
+
+        if (prevUsed > 0 || prevCount > 0) {
+          previousBagSnapshots.push(linked);
+          const nextUsed = Math.max(0, prevUsed - refund.amountMl);
+          const nextCount = Math.max(0, prevCount - refund.draws);
+          const nextRemaining = prevOrig > 0 ? Math.max(0, prevOrig - nextUsed) : 0;
+          batch.update(bagRef, {
+            status: 'available',
+            usedAt: 0,
+            usedLogId: linked.usedLogId === log.id ? '' : linked.usedLogId,
+            volumeMl: clampInt(nextRemaining, 0, MAX_STASH_ML),
+            originalVolumeMl: prevOrig,
+            usedMl: nextUsed,
+            usedCount: nextCount,
+            updatedAt: serverTimestamp(),
+          });
+          restoredBag = true;
+        } else if (linked.status === 'used' && linked.usedLogId === log.id) {
+          previousBagSnapshots.push(linked);
+          batch.update(bagRef, {
+            status: 'available',
+            usedAt: 0,
+            usedLogId: '',
+            updatedAt: serverTimestamp(),
+          });
+          restoredBag = true;
+        }
       }
     }
   } else if (log.type === 'pump' && log.stashBagId) {
@@ -993,7 +1031,7 @@ export async function deleteCareLogAtomic(
       linked.sourceLogId === log.id &&
       getBagUsedMl(linked) === 0
     ) {
-      previousBagSnapshot = linked;
+      previousBagSnapshots.push(linked);
       batch.delete(doc(db, 'families', familyId, 'stash', linked.id));
       removedBag = true;
     }
@@ -1001,7 +1039,7 @@ export async function deleteCareLogAtomic(
 
   try {
     await batch.commit();
-    return { restoredBag, removedBag, previousBagSnapshot };
+    return { restoredBag, removedBag, previousBagSnapshots };
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `families/${familyId}/logs/${log.id}`);
   }
@@ -1010,11 +1048,11 @@ export async function deleteCareLogAtomic(
 export async function restoreCareLogAtomic(
   familyId: string,
   log: CareLog,
-  restoreStashBag?: StashBag | null
+  restoreStashBags?: StashBag[] | null
 ): Promise<void> {
   const batch = writeBatch(db);
   const logRef = doc(db, 'families', familyId, 'logs', log.id);
-  batch.set(logRef, {
+  const logDoc: Record<string, unknown> = {
     type: log.type,
     happenedAt: clampInt(log.happenedAt, 1577836800001, 4102444799999),
     amountMl: clampInt(log.amountMl, 0, MAX_AMOUNT_ML),
@@ -1028,38 +1066,47 @@ export async function restoreCareLogAtomic(
     note: safeStr(log.note, MAX_LOG_NOTE_LEN),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (Array.isArray(log.stashBagSplits) && log.stashBagSplits.length > 0) {
+    logDoc.stashBagSplits = log.stashBagSplits.slice(0, MAX_STASH_SPLITS).map((s) => ({
+      bagId: s.bagId,
+      amountMl: clampInt(s.amountMl, 1, MAX_AMOUNT_ML),
+    }));
+  }
+  batch.set(logRef, logDoc);
 
-  if (restoreStashBag) {
-    const bagRef = doc(db, 'families', familyId, 'stash', restoreStashBag.id);
-    if (log.type === 'feed_bottle') {
-      batch.update(bagRef, {
-        status: restoreStashBag.status,
-        volumeMl: clampInt(restoreStashBag.volumeMl, 0, MAX_STASH_ML),
-        originalVolumeMl: clampInt(getBagOriginalMl(restoreStashBag), 0, MAX_STASH_ML),
-        usedMl: clampInt(getBagUsedMl(restoreStashBag), 0, MAX_STASH_USED_ML),
-        usedCount: clampInt(getBagUsedCount(restoreStashBag), 0, MAX_STASH_USED_COUNT),
-        usedAt: clampInt(restoreStashBag.usedAt || 0, 0, 4102444799999),
-        usedLogId: restoreStashBag.usedLogId || log.id,
-        updatedAt: serverTimestamp(),
-      });
-    } else if (log.type === 'pump') {
-      batch.set(bagRef, {
-        volumeMl: clampInt(restoreStashBag.volumeMl, 0, MAX_STASH_ML),
-        originalVolumeMl: clampInt(getBagOriginalMl(restoreStashBag), 0, MAX_STASH_ML),
-        usedMl: clampInt(getBagUsedMl(restoreStashBag), 0, MAX_STASH_USED_ML),
-        usedCount: clampInt(getBagUsedCount(restoreStashBag), 0, MAX_STASH_USED_COUNT),
-        usedAt: 0,
-        storage: restoreStashBag.storage,
-        pumpedAt: clampInt(restoreStashBag.pumpedAt, 1577836800001, 4102444799999),
-        thawedAt: clampInt(restoreStashBag.thawedAt, 0, 4102444799999),
-        status: 'available',
-        sourceLogId: log.id,
-        usedLogId: '',
-        note: safeStr(restoreStashBag.note, MAX_STASH_NOTE_LEN),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+  if (restoreStashBags && restoreStashBags.length > 0) {
+    for (const snapBag of restoreStashBags) {
+      const bagRef = doc(db, 'families', familyId, 'stash', snapBag.id);
+      if (log.type === 'feed_bottle') {
+        batch.update(bagRef, {
+          status: snapBag.status,
+          volumeMl: clampInt(snapBag.volumeMl, 0, MAX_STASH_ML),
+          originalVolumeMl: clampInt(getBagOriginalMl(snapBag), 0, MAX_STASH_ML),
+          usedMl: clampInt(getBagUsedMl(snapBag), 0, MAX_STASH_USED_ML),
+          usedCount: clampInt(getBagUsedCount(snapBag), 0, MAX_STASH_USED_COUNT),
+          usedAt: clampInt(snapBag.usedAt || 0, 0, 4102444799999),
+          usedLogId: snapBag.usedLogId || log.id,
+          updatedAt: serverTimestamp(),
+        });
+      } else if (log.type === 'pump') {
+        batch.set(bagRef, {
+          volumeMl: clampInt(snapBag.volumeMl, 0, MAX_STASH_ML),
+          originalVolumeMl: clampInt(getBagOriginalMl(snapBag), 0, MAX_STASH_ML),
+          usedMl: clampInt(getBagUsedMl(snapBag), 0, MAX_STASH_USED_ML),
+          usedCount: clampInt(getBagUsedCount(snapBag), 0, MAX_STASH_USED_COUNT),
+          usedAt: 0,
+          storage: snapBag.storage,
+          pumpedAt: clampInt(snapBag.pumpedAt, 1577836800001, 4102444799999),
+          thawedAt: clampInt(snapBag.thawedAt, 0, 4102444799999),
+          status: 'available',
+          sourceLogId: log.id,
+          usedLogId: '',
+          note: safeStr(snapBag.note, MAX_STASH_NOTE_LEN),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
   }
 
@@ -1333,3 +1380,353 @@ async function deleteDocWithFallback(familyId: string, bagId: string): Promise<v
   batch.delete(doc(db, 'families', familyId, 'stash', bagId));
   await batch.commit();
 }
+
+export async function drawFromBagAndMergeAtomic(
+  familyId: string,
+  bag: StashBag,
+  mergeIntoLog: CareLog,
+  input: { amountMl: number; keepBagRemaining: boolean; happenedAt: number }
+): Promise<{
+  mergedLogId: string;
+  totalMl: number;
+  splitsCount: number;
+  bagClosed: boolean;
+  remainingMl: number;
+  bagUsedMl: number;
+  usedOfflineFallback: boolean;
+}> {
+  const logId = mergeIntoLog.id;
+  const logRef = doc(db, 'families', familyId, 'logs', logId);
+  const bagRef = doc(db, 'families', familyId, 'stash', bag.id);
+  const path = `families/${familyId}/logs/${logId}`;
+
+  const happenedAt = clampInt(input.happenedAt, 1577836800001, 4102444799999);
+  const drawMl = clampInt(input.amountMl, 1, MAX_AMOUNT_ML);
+  const keepRemaining = Boolean(input.keepBagRemaining);
+
+  const buildMergedLogPatch = (baseLog: {
+    happenedAt: number;
+    amountMl: number;
+    milkSource: MilkSource;
+    stashBagId: string;
+    stashBagSplits?: StashBagSplit[];
+    note: string;
+  }) => {
+    const existingSplits = getLogStashSplits({
+      ...mergeIntoLog,
+      type: 'feed_bottle',
+      happenedAt: baseLog.happenedAt,
+      amountMl: baseLog.amountMl,
+      milkSource: baseLog.milkSource,
+      stashBagId: baseLog.stashBagId,
+      stashBagSplits: baseLog.stashBagSplits,
+      note: baseLog.note,
+    });
+    if (existingSplits.length >= MAX_STASH_SPLITS) {
+      throw new Error('MAX_SPLITS_REACHED');
+    }
+    const nextSplits: StashBagSplit[] = [
+      ...existingSplits,
+      { bagId: bag.id, amountMl: drawMl },
+    ].map((s) => ({
+      bagId: s.bagId,
+      amountMl: clampInt(s.amountMl, 1, MAX_AMOUNT_ML),
+    }));
+    const nextTotalMl = clampInt(
+      nextSplits.reduce((sum, s) => sum + s.amountMl, 0),
+      0,
+      MAX_AMOUNT_ML
+    );
+    const nextHappenedAt = clampInt(
+      Math.min(baseLog.happenedAt || happenedAt, happenedAt),
+      1577836800001,
+      4102444799999
+    );
+    const nextNote = formatSplitsNote(nextSplits, baseLog.note);
+    return {
+      nextSplits,
+      nextTotalMl,
+      patch: {
+        happenedAt: nextHappenedAt,
+        amountMl: nextTotalMl,
+        stashBagSplits: nextSplits,
+        note: nextNote,
+        updatedAt: serverTimestamp(),
+      },
+    };
+  };
+
+  const canTryTransaction = typeof navigator === 'undefined' || navigator.onLine;
+  if (canTryTransaction) {
+    try {
+      const txRes = await runTransaction(db, async (tx) => {
+        const [bagSnap, logSnap] = await Promise.all([tx.get(bagRef), tx.get(logRef)]);
+        if (!bagSnap.exists()) {
+          throw new Error('BAG_NOT_FOUND');
+        }
+        const rawBag = bagSnap.data();
+        if (rawBag.status === 'used') {
+          throw new Error('BAG_ALREADY_USED');
+        }
+        if (!logSnap.exists()) {
+          throw new Error('LOG_NOT_FOUND');
+        }
+        const rawLog = logSnap.data();
+        if (rawLog.type !== 'feed_bottle') {
+          throw new Error('LOG_NOT_FOUND');
+        }
+
+        const merged = buildMergedLogPatch({
+          happenedAt: Number(rawLog.happenedAt) || mergeIntoLog.happenedAt,
+          amountMl: Number(rawLog.amountMl) || 0,
+          milkSource: (rawLog.milkSource as MilkSource) || mergeIntoLog.milkSource,
+          stashBagId: typeof rawLog.stashBagId === 'string' ? rawLog.stashBagId : '',
+          stashBagSplits: Array.isArray(rawLog.stashBagSplits)
+            ? (rawLog.stashBagSplits as StashBagSplit[])
+            : undefined,
+          note: typeof rawLog.note === 'string' ? rawLog.note : '',
+        });
+
+        const computed = buildBagConsumePatch(
+          {
+            volumeMl: Number(rawBag.volumeMl) || 0,
+            originalVolumeMl:
+              typeof rawBag.originalVolumeMl === 'number' ? rawBag.originalVolumeMl : undefined,
+            usedMl: typeof rawBag.usedMl === 'number' ? rawBag.usedMl : undefined,
+            usedCount: typeof rawBag.usedCount === 'number' ? rawBag.usedCount : undefined,
+            status: typeof rawBag.status === 'string' ? rawBag.status : 'available',
+          },
+          drawMl,
+          keepRemaining,
+          logId,
+          happenedAt
+        );
+
+        const sourceLogId =
+          typeof rawBag.sourceLogId === 'string' ? rawBag.sourceLogId : '';
+        const confirmedTotal =
+          typeof computed.patch.originalVolumeMl === 'number'
+            ? computed.patch.originalVolumeMl
+            : 0;
+        let sourceLogPatch: {
+          ref: ReturnType<typeof doc>;
+          data: {
+            amountMl: number;
+            leftMl?: number;
+            rightMl?: number;
+            updatedAt: ReturnType<typeof serverTimestamp>;
+          };
+        } | null = null;
+        if (computed.closed && sourceLogId && confirmedTotal > 0) {
+          const sRef = doc(db, 'families', familyId, 'logs', sourceLogId);
+          const sSnap = await tx.get(sRef);
+          if (sSnap.exists()) {
+            const sRaw = sSnap.data();
+            if (sRaw.type === 'pump' && (Number(sRaw.amountMl) || 0) !== confirmedTotal) {
+              const splitSum = (Number(sRaw.leftMl) || 0) + (Number(sRaw.rightMl) || 0);
+              sourceLogPatch = {
+                ref: sRef,
+                data: {
+                  amountMl: clampInt(confirmedTotal, 0, MAX_AMOUNT_ML),
+                  ...(splitSum > 0 && splitSum !== confirmedTotal
+                    ? { leftMl: 0, rightMl: 0 }
+                    : {}),
+                  updatedAt: serverTimestamp(),
+                },
+              };
+            }
+          }
+        }
+
+        tx.update(bagRef, computed.patch);
+        tx.update(logRef, merged.patch);
+        if (sourceLogPatch) {
+          tx.update(sourceLogPatch.ref, sourceLogPatch.data);
+        }
+
+        return {
+          totalMl: merged.nextTotalMl,
+          splitsCount: merged.nextSplits.length,
+          bagClosed: computed.closed,
+          remainingMl: computed.remainingMl,
+          bagUsedMl: computed.usedMl,
+        };
+      });
+
+      return {
+        mergedLogId: logId,
+        ...txRes,
+        usedOfflineFallback: false,
+      };
+    } catch (error) {
+      if (error instanceof Error && error.message === 'BAG_ALREADY_USED') {
+        throw new Error(
+          'Túi này vừa được máy khác dùng hết — hãy chọn túi khác.'
+        );
+      }
+      if (error instanceof Error && error.message === 'BAG_NOT_FOUND') {
+        throw new Error('Túi sữa không còn trong kho — vui lòng chọn lại túi khác.');
+      }
+      if (error instanceof Error && error.message === 'LOG_NOT_FOUND') {
+        throw new Error('Cữ trước vừa bị xóa hoặc thay đổi — hãy bỏ chọn gộp để lưu thành cữ mới.');
+      }
+      if (error instanceof Error && error.message === 'MAX_SPLITS_REACHED') {
+        throw new Error(`Một cữ chỉ gộp tối đa ${MAX_STASH_SPLITS} túi — hãy bỏ chọn gộp để lưu cữ mới.`);
+      }
+      if (!isNetworkUnavailableError(error)) {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      }
+    }
+  }
+
+  // Offline fallback using local snapshots
+  const merged = buildMergedLogPatch({
+    happenedAt: mergeIntoLog.happenedAt,
+    amountMl: mergeIntoLog.amountMl,
+    milkSource: mergeIntoLog.milkSource,
+    stashBagId: mergeIntoLog.stashBagId,
+    stashBagSplits: mergeIntoLog.stashBagSplits,
+    note: mergeIntoLog.note,
+  });
+  const computed = buildBagConsumePatch(
+    bag,
+    drawMl,
+    keepRemaining,
+    logId,
+    happenedAt
+  );
+  const batch = writeBatch(db);
+  batch.update(bagRef, computed.patch);
+  batch.update(logRef, merged.patch);
+  try {
+    await batch.commit();
+    return {
+      mergedLogId: logId,
+      totalMl: merged.nextTotalMl,
+      splitsCount: merged.nextSplits.length,
+      bagClosed: computed.closed,
+      remainingMl: computed.remainingMl,
+      bagUsedMl: computed.usedMl,
+      usedOfflineFallback: true,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function mergeCareLogsAtomic(
+  familyId: string,
+  earlier: CareLog,
+  later: CareLog
+): Promise<{
+  mergedLog: CareLog;
+  removedLog: CareLog;
+  previousEarlier: CareLog;
+}> {
+  const earlierSplits = getLogStashSplits(earlier);
+  const laterSplits = getLogStashSplits(later);
+  const combinedSplits: StashBagSplit[] = [...earlierSplits, ...laterSplits].map((s) => ({
+    bagId: s.bagId,
+    amountMl: clampInt(s.amountMl, 1, MAX_AMOUNT_ML),
+  }));
+  if (combinedSplits.length === 0) {
+    throw new Error('Hai cữ này chưa gắn túi kho nên không thể gộp tự động.');
+  }
+  if (combinedSplits.length > MAX_STASH_SPLITS) {
+    throw new Error(`Mỗi cữ chỉ gộp tối đa ${MAX_STASH_SPLITS} túi.`);
+  }
+
+  const totalMl = clampInt(
+    combinedSplits.reduce((sum, s) => sum + s.amountMl, 0),
+    0,
+    MAX_AMOUNT_ML
+  );
+  const mergedHappenedAt = clampInt(
+    Math.min(earlier.happenedAt, later.happenedAt),
+    1577836800001,
+    4102444799999
+  );
+  const mergedNote = formatSplitsNote(combinedSplits, earlier.note);
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'families', familyId, 'logs', earlier.id), {
+    happenedAt: mergedHappenedAt,
+    amountMl: totalMl,
+    stashBagSplits: combinedSplits,
+    note: mergedNote,
+    updatedAt: serverTimestamp(),
+  });
+  batch.delete(doc(db, 'families', familyId, 'logs', later.id));
+
+  try {
+    await batch.commit();
+    return {
+      mergedLog: {
+        ...earlier,
+        happenedAt: mergedHappenedAt,
+        amountMl: totalMl,
+        stashBagSplits: combinedSplits,
+        note: mergedNote,
+      },
+      removedLog: later,
+      previousEarlier: earlier,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `families/${familyId}/logs/${earlier.id}`);
+  }
+}
+
+export async function undoMergeCareLogsAtomic(
+  familyId: string,
+  previousEarlier: CareLog,
+  removedLog: CareLog
+): Promise<void> {
+  const buildLogUpdatePayload = (log: CareLog): Record<string, unknown> => {
+    const payload: Record<string, unknown> = {
+      type: log.type,
+      happenedAt: clampInt(log.happenedAt, 1577836800001, 4102444799999),
+      amountMl: clampInt(log.amountMl, 0, MAX_AMOUNT_ML),
+      leftMl: clampInt(log.leftMl, 0, MAX_SIDE_ML),
+      rightMl: clampInt(log.rightMl, 0, MAX_SIDE_ML),
+      durationMin: clampInt(log.durationMin, 0, MAX_DURATION_MIN),
+      side: log.side,
+      milkSource: log.milkSource,
+      stashBagId: log.stashBagId || '',
+      caregiver: safeStr(log.caregiver, MAX_CAREGIVER_LEN) || 'Mẹ',
+      note: safeStr(log.note, MAX_LOG_NOTE_LEN),
+      updatedAt: serverTimestamp(),
+    };
+    if (Array.isArray(log.stashBagSplits) && log.stashBagSplits.length > 0) {
+      payload.stashBagSplits = log.stashBagSplits.slice(0, MAX_STASH_SPLITS).map((s) => ({
+        bagId: s.bagId,
+        amountMl: clampInt(s.amountMl, 1, MAX_AMOUNT_ML),
+      }));
+    } else {
+      payload.stashBagSplits = deleteField();
+    }
+    return payload;
+  };
+
+  const batch = writeBatch(db);
+  batch.update(
+    doc(db, 'families', familyId, 'logs', previousEarlier.id),
+    buildLogUpdatePayload(previousEarlier)
+  );
+  const removedPayload = buildLogUpdatePayload(removedLog);
+  if (removedPayload.stashBagSplits === deleteField()) {
+    delete removedPayload.stashBagSplits;
+  }
+  removedPayload.createdAt = serverTimestamp();
+  batch.set(doc(db, 'families', familyId, 'logs', removedLog.id), removedPayload);
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.WRITE,
+      `families/${familyId}/logs/${previousEarlier.id}`
+    );
+  }
+}
+
