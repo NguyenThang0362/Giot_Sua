@@ -653,6 +653,10 @@ export const StashView: React.FC<Props> = ({
                         </span>
                       </p>
                       <p className="text-[11px] text-[var(--muted)] mt-0.5">
+                        Vắt lúc{' '}
+                        <span className="font-mono-num">{formatDateTimeShortVi(bag.pumpedAt)}</span>
+                      </p>
+                      <p className="text-[11px] text-[var(--muted)] mt-0.5">
                         Dùng lúc{' '}
                         <span className="font-mono-num">{formatDateTimeShortVi(closedAt)}</span>
                       </p>
