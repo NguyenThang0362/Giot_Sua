@@ -535,6 +535,39 @@ function GiotSuaApp() {
     });
   };
 
+  const handleDrawFromBag = async (
+    bag: StashBag,
+    input: { amountMl: number; keepBagRemaining: boolean; happenedAt: number }
+  ) => {
+    if (!familyId) return;
+    const result = await createCareLogAtomic(familyId, {
+      type: 'feed_bottle',
+      happenedAt: input.happenedAt,
+      amountMl: input.amountMl,
+      leftMl: 0,
+      rightMl: 0,
+      durationMin: 0,
+      side: 'both',
+      milkSource: bag.storage === 'frozen' ? 'frozen' : 'chilled',
+      caregiver: getSavedCaregiver(),
+      note: bag.note ? `Túi kho: ${bag.note.slice(0, 140)}` : 'Lấy từ kho sữa',
+      consumeStashBagId: bag.id,
+      consumeBagSnapshot: bag,
+      keepBagRemaining: input.keepBagRemaining,
+    });
+    const offlineSuffix = result.usedOfflineFallback
+      ? ' · Đang ngoại tuyến, sẽ đồng bộ sau'
+      : '';
+    const bagMsg = result.bagClosed
+      ? ' · Đã đóng túi kho'
+      : result.remainingMl > 0
+      ? ` · Túi còn ${result.remainingMl} ml`
+      : ` · Túi giữ ${result.bagUsedMl} + ? ml`;
+    showToast(`Đã ghi bé bú ${input.amountMl} ml${bagMsg}${offlineSuffix}`, {
+      tone: result.usedOfflineFallback ? 'warning' : 'success',
+    });
+  };
+
   const handleUseBag = async (bag: StashBag, alsoLogFeed: boolean, volumeMl?: number) => {
     if (!familyId) return;
     const finalMl = typeof volumeMl === 'number' ? volumeMl : bag.volumeMl;
@@ -548,7 +581,7 @@ function GiotSuaApp() {
     showToast(
       alsoLogFeed
         ? `Đã trừ ${label} & ghi cữ bé bú`
-        : `Đã đánh dấu dùng ${label}`,
+        : `Đã đánh dấu dùng hết ${label}`,
       { tone: 'success' }
     );
   };
@@ -772,6 +805,7 @@ function GiotSuaApp() {
             onAddBag={handleAddStashBag}
             onUpdateBagVolume={handleUpdateBagVolume}
             onThawBag={handleThawBag}
+            onDrawFromBag={handleDrawFromBag}
             onUseBag={handleUseBag}
             onRestoreBag={handleRestoreBag}
             onDeleteBag={handleDeleteBag}
@@ -846,13 +880,16 @@ function GiotSuaApp() {
         editingLog={editingLog}
         family={family}
         logs={logs}
-        stash={stash}
         nowMs={nowMs}
         activeTimer={activeTimer}
         onStartTimer={handleStartTimer}
         onStopTimer={handleStopTimer}
         onCancelTimer={handleCancelTimer}
         onClose={handleCloseSheet}
+        onOpenStash={() => {
+          handleCloseSheet();
+          navigateToTab('stash');
+        }}
         onSaveCreate={handleSaveCreate}
         onSaveEdit={handleSaveEdit}
         onDeleteLog={handleDeleteLog}

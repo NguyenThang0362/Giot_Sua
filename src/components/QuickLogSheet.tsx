@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   Minus,
@@ -8,7 +8,6 @@ import {
   Trash2,
   Snowflake,
   Thermometer,
-  Check,
 } from 'lucide-react';
 import {
   BOTTLE_PRESETS_ML,
@@ -17,25 +16,15 @@ import {
   MAX_DURATION_MIN,
   MAX_LOG_NOTE_LEN,
   MAX_SIDE_ML,
-  MAX_STASH_ML,
   PUMP_PRESETS_ML,
 } from '../lib/constants';
 import { parseClampedInt, sanitizeNumericDraft } from '../lib/numberInput';
 import { TimeInput24 } from './TimeInput24';
 import {
-  formatDateTimeShortVi,
   formatDateInputValue,
   formatStopwatch,
   formatTimeInputValue,
-  getStashExpiryInfo,
 } from '../lib/time';
-import {
-  getBagOriginalMl,
-  getBagRemainingMl,
-  getBagUsedMl,
-  isBagOpenPartial,
-  sortAvailableBagsFifo,
-} from '../lib/stash';
 import { getSavedCaregiver, saveCaregiver } from '../lib/storage';
 import type {
   ActiveDirectTimer,
@@ -72,13 +61,13 @@ interface Props {
   editingLog: CareLog | null;
   family: FamilyDoc;
   logs: CareLog[];
-  stash: StashBag[];
   nowMs: number;
   activeTimer: ActiveDirectTimer | null;
   onStartTimer: (side: FeedSide) => void;
   onStopTimer: () => number; // returns elapsed minutes
   onCancelTimer: () => void;
   onClose: () => void;
+  onOpenStash?: () => void;
   onSaveCreate: (payload: SavePayload) => Promise<void>;
   onSaveEdit: (logId: string, payload: SavePayload) => Promise<void>;
   onDeleteLog: (log: CareLog) => Promise<void>;
@@ -106,13 +95,13 @@ export const QuickLogSheet: React.FC<Props> = ({
   editingLog,
   family,
   logs,
-  stash,
   nowMs,
   activeTimer,
   onStartTimer,
   onStopTimer,
   onCancelTimer,
   onClose,
+  onOpenStash,
   onSaveCreate,
   onSaveEdit,
   onDeleteLog,
@@ -130,9 +119,6 @@ export const QuickLogSheet: React.FC<Props> = ({
   const [durationMin, setDurationMin] = useState<number>(15);
   const [side, setSide] = useState<FeedSide>('both');
   const [milkSource, setMilkSource] = useState<MilkSource>('fresh');
-  const [selectedBagId, setSelectedBagId] = useState<string>('');
-  const [keepBagRemaining, setKeepBagRemaining] = useState<boolean>(true);
-  const [manualBagMode, setManualBagMode] = useState<boolean>(false);
   const [saveToStash, setSaveToStash] = useState<StashStorage | null>(null);
   const [caregiver, setCaregiver] = useState<string>(() => getSavedCaregiver());
   const [note, setNote] = useState('');
@@ -142,32 +128,6 @@ export const QuickLogSheet: React.FC<Props> = ({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-
-  // FIFO available bags matching chosen milk source (open partial bags first!)
-  const matchingBags = useMemo(() => {
-    if (milkSource !== 'chilled' && milkSource !== 'frozen') return [];
-    return sortAvailableBagsFifo(
-      stash.filter((b) => b.status === 'available' && b.storage === milkSource)
-    );
-  }, [stash, milkSource]);
-
-  const selectedBag = useMemo(
-    () => (selectedBagId ? matchingBags.find((b) => b.id === selectedBagId) || null : null),
-    [selectedBagId, matchingBags]
-  );
-
-  const conflictWarning = useMemo(() => {
-    if (
-      isEditing ||
-      type !== 'feed_bottle' ||
-      !selectedBagId ||
-      (milkSource !== 'chilled' && milkSource !== 'frozen')
-    ) {
-      return false;
-    }
-    const bag = stash.find((b) => b.id === selectedBagId);
-    return Boolean(bag && bag.status === 'used');
-  }, [isEditing, type, selectedBagId, milkSource, stash]);
 
   // Reset form each time sheet opens
   useEffect(() => {
@@ -191,7 +151,6 @@ export const QuickLogSheet: React.FC<Props> = ({
       setDurationMin(editingLog.durationMin || 0);
       setSide(editingLog.side || 'both');
       setMilkSource(editingLog.milkSource || 'fresh');
-      setSelectedBagId(editingLog.stashBagId || '');
       setSaveToStash(null);
       setCaregiver(editingLog.caregiver || family.caregivers[0] || 'Mẹ');
       setNote(editingLog.note || '');
@@ -229,9 +188,6 @@ export const QuickLogSheet: React.FC<Props> = ({
     setLeftDraft('0');
     setRightMl(0);
     setRightDraft('0');
-    setSelectedBagId('');
-    setKeepBagRemaining(true);
-    setManualBagMode(false);
     const savedCg = getSavedCaregiver();
     setCaregiver(family.caregivers.includes(savedCg) ? savedCg : family.caregivers[0] || 'Mẹ');
     setNote('');
@@ -241,33 +197,8 @@ export const QuickLogSheet: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editingLog, initialType]);
 
-  // Keep FIFO bag auto-selected safely when switching to chilled/frozen or on conflict
-  useEffect(() => {
-    if (!open || isEditing) return;
-    if (type !== 'feed_bottle' || (milkSource !== 'chilled' && milkSource !== 'frozen')) {
-      setSelectedBagId('');
-      return;
-    }
-    const stillValid = matchingBags.some((b) => b.id === selectedBagId);
-    if (!stillValid) {
-      setSelectedBagId(matchingBags[0]?.id || '');
-    }
-  }, [open, isEditing, type, milkSource, matchingBags, selectedBagId]);
-
   const effectiveTotalMl =
     type === 'pump' && splitSides ? Math.min(MAX_AMOUNT_ML, leftMl + rightMl) : amountMl;
-
-  // Smart default for "Còn dư, cất tiếp" vs "Đã dùng hết" unless user manually toggled
-  useEffect(() => {
-    if (!open || isEditing || !selectedBag || manualBagMode) return;
-    const orig = getBagOriginalMl(selectedBag);
-    const rem = getBagRemainingMl(selectedBag);
-    if (orig > 0) {
-      setKeepBagRemaining(effectiveTotalMl < rem);
-    } else {
-      setKeepBagRemaining(true);
-    }
-  }, [open, isEditing, selectedBag, effectiveTotalMl, manualBagMode]);
 
   if (!open) return null;
 
@@ -293,19 +224,6 @@ export const QuickLogSheet: React.FC<Props> = ({
     const clamped = Math.max(0, Math.min(MAX_SIDE_ML, next));
     setRightMl(clamped);
     setRightDraft(String(clamped));
-  };
-
-  const handleSelectBag = (bag: StashBag) => {
-    setSelectedBagId(bag.id);
-    setManualBagMode(false);
-    // Non-destructive: do NOT overwrite amountMl user already typed!
-    const orig = getBagOriginalMl(bag);
-    const rem = getBagRemainingMl(bag);
-    if (orig > 0) {
-      setKeepBagRemaining(effectiveTotalMl < rem);
-    } else {
-      setKeepBagRemaining(true);
-    }
   };
 
   const handleStopAndFillTimer = () => {
@@ -351,18 +269,9 @@ export const QuickLogSheet: React.FC<Props> = ({
         milkSource: type === 'feed_bottle' ? milkSource : 'fresh',
         caregiver: caregiver || 'Mẹ',
         note: note.trim().slice(0, MAX_LOG_NOTE_LEN),
-        consumeStashBagId:
-          !isEditing &&
-          type === 'feed_bottle' &&
-          (milkSource === 'chilled' || milkSource === 'frozen') &&
-          selectedBagId &&
-          !conflictWarning
-            ? selectedBagId
-            : '',
-        consumeBagSnapshot:
-          !isEditing && selectedBag && !conflictWarning ? selectedBag : null,
-        keepBagRemaining:
-          !isEditing && selectedBag && !conflictWarning ? keepBagRemaining : false,
+        consumeStashBagId: '',
+        consumeBagSnapshot: null,
+        keepBagRemaining: false,
         saveToStashStorage: !isEditing && type === 'pump' ? saveToStash : null,
       };
 
@@ -791,173 +700,19 @@ export const QuickLogSheet: React.FC<Props> = ({
                 ))}
               </div>
 
-              {!isEditing && (milkSource === 'chilled' || milkSource === 'frozen') && (
-                <div className="rounded-2xl border border-[var(--border)] bg-[var(--background)] p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-[var(--foreground)]">
-                      Trừ từ kho (túi đang dở / cũ nhất trước)
-                    </span>
-                    {selectedBagId && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedBagId('');
-                          setManualBagMode(false);
-                        }}
-                        className="text-[var(--muted)] underline"
-                      >
-                        Không trừ kho
-                      </button>
-                    )}
-                  </div>
-                  {conflictWarning && (
-                    <p className="text-xs text-[var(--warning)]">
-                      Túi vừa chọn vừa được thiết bị khác dùng xong — hãy chọn túi còn trống bên dưới.
-                    </p>
-                  )}
-                  {matchingBags.length === 0 ? (
-                    <p className="text-xs text-[var(--muted)]">
-                      Chưa có túi {milkSource === 'chilled' ? 'ngăn mát' : 'ngăn đông'} nào trong kho. Vẫn
-                      ghi cữ bú bình thường.
-                    </p>
-                  ) : (
-                    <div className="space-y-1.5 max-h-44 overflow-y-auto">
-                      {matchingBags.slice(0, 6).map((bag, idx) => {
-                        const expiry = getStashExpiryInfo(bag, nowMs);
-                        const active = selectedBagId === bag.id;
-                        const orig = getBagOriginalMl(bag);
-                        const used = getBagUsedMl(bag);
-                        const rem = getBagRemainingMl(bag);
-                        const isOpen = isBagOpenPartial(bag);
-                        return (
-                          <div
-                            key={bag.id}
-                            className={`w-full min-h-[46px] px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs transition ${
-                              active
-                                ? 'border-[var(--primary)] bg-[var(--primary-soft)]'
-                                : 'border-[var(--border)] bg-[var(--surface)]'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => handleSelectBag(bag)}
-                              className="min-w-0 flex-1 text-left"
-                            >
-                              <span className="block truncate">
-                                {isOpen ? (
-                                  orig > 0 ? (
-                                    <strong className="font-mono-num text-[var(--primary)]">
-                                      Còn {rem}/{orig} ml
-                                    </strong>
-                                  ) : (
-                                    <strong className="font-mono-num text-[var(--warning)]">
-                                      {used} + ? ml
-                                    </strong>
-                                  )
-                                ) : orig === 0 ? (
-                                  <strong className="text-[var(--warning)]">Chưa ghi ml</strong>
-                                ) : (
-                                  <strong className="font-mono-num text-[var(--foreground)]">
-                                    {rem} ml
-                                  </strong>
-                                )}
-                                <span className="text-[var(--muted)]">
-                                  {' '}
-                                  · {formatDateTimeShortVi(bag.pumpedAt)}
-                                  {isOpen ? ' · Đang dở' : idx === 0 ? ' · Cũ nhất' : ''}
-                                </span>
-                              </span>
-                              <span
-                                className={`block text-[11px] mt-0.5 ${
-                                  expiry.state === 'expired'
-                                    ? 'text-[var(--danger)]'
-                                    : expiry.state === 'soon'
-                                    ? 'text-[var(--warning)]'
-                                    : 'text-[var(--muted)]'
-                                }`}
-                              >
-                                {expiry.remainingText}
-                              </span>
-                            </button>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {orig > 0 && rem > 0 && rem !== effectiveTotalMl && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    handleSelectBag(bag);
-                                    setAmountValue(rem);
-                                    setKeepBagRemaining(false);
-                                    setManualBagMode(true);
-                                  }}
-                                  className="min-h-[30px] px-2 rounded-lg border border-[var(--border)] bg-[var(--background)] font-mono-num text-[11px] font-semibold text-[var(--foreground)] hover:opacity-85 whitespace-nowrap"
-                                >
-                                  Lấy {rem}
-                                </button>
-                              )}
-                              {active && <Check className="w-3.5 h-3.5 text-[var(--primary)]" />}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {selectedBag && !conflictWarning && (
-                    <div className="pt-2.5 border-t border-[var(--border)] space-y-2">
-                      <span className="block text-xs font-medium text-[var(--foreground)]">
-                        Sau cữ này, túi sữa:
-                      </span>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setManualBagMode(true);
-                            setKeepBagRemaining(true);
-                          }}
-                          className={`min-h-[38px] px-2 rounded-xl text-xs font-semibold border transition ${
-                            keepBagRemaining
-                              ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
-                              : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]'
-                          }`}
-                        >
-                          Còn dư, cất tiếp
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setManualBagMode(true);
-                            setKeepBagRemaining(false);
-                          }}
-                          className={`min-h-[38px] px-2 rounded-xl text-xs font-semibold border transition ${
-                            !keepBagRemaining
-                              ? 'border-[var(--foreground)] bg-[var(--surface-subtle)] text-[var(--foreground)]'
-                              : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]'
-                          }`}
-                        >
-                          Đã dùng hết
-                        </button>
-                      </div>
-                      <p className="text-[11px] text-[var(--muted)] leading-snug">
-                        {(() => {
-                          const orig = getBagOriginalMl(selectedBag);
-                          const used = getBagUsedMl(selectedBag);
-                          const nextUsed = used + Math.max(0, effectiveTotalMl);
-                          if (!keepBagRemaining) {
-                            return orig > 0
-                              ? `Sẽ đóng túi sang Đã dùng (tổng đã lấy: ${nextUsed}/${orig} ml).`
-                              : `Sẽ đóng túi sang Đã dùng (tổng đã lấy: ${nextUsed} ml).`;
-                          }
-                          if (orig > 0) {
-                            const nextRem = Math.max(0, orig - nextUsed);
-                            return nextRem === 0
-                              ? `Bú đủ ${orig} ml — app sẽ tự đóng túi sang Đã dùng.`
-                              : `Sẽ giữ lại ${nextRem} ml trong kho (đã lấy ${nextUsed}/${orig} ml).`;
-                          }
-                          return `Sẽ giữ lại dạng ${nextUsed} + ? ml. Chỉ cất tiếp phần sữa chưa rót cho bé bú trực tiếp từ bình.`;
-                        })()}
-                      </p>
-                    </div>
-                  )}
+              {!isEditing && (milkSource === 'chilled' || milkSource === 'frozen') && onOpenStash && (
+                <div className="rounded-2xl border border-[var(--border)] bg-[var(--background)] px-3.5 py-2.5 flex items-center justify-between gap-3">
+                  <p className="text-xs text-[var(--muted)] leading-snug">
+                    Muốn trừ túi kho (hoặc lấy một phần, giữ phần dư)? Thao tác nhanh ngay trong{' '}
+                    <strong className="text-[var(--foreground)]">Kho sữa</strong>.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onOpenStash}
+                    className="min-h-[34px] px-3 rounded-xl bg-[var(--primary-soft)] text-[var(--primary)] text-xs font-semibold whitespace-nowrap shrink-0 hover:opacity-90"
+                  >
+                    Mở Kho sữa
+                  </button>
                 </div>
               )}
             </div>
