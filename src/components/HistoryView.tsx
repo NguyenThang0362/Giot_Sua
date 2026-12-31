@@ -9,7 +9,11 @@ import {
   ReferenceLine,
 } from 'recharts';
 import { Baby, Droplets, Calendar } from 'lucide-react';
-import type { CareLog, FamilyDoc } from '../lib/types';
+import type { CareLog, FamilyDoc, StashBag } from '../lib/types';
+import {
+  buildStashBySourceLogId,
+  getPumpLogDisplayFromStash,
+} from '../lib/stash';
 import {
   formatDateShortVi,
   formatRelativeDayLabel,
@@ -23,6 +27,7 @@ import {
 interface Props {
   family: FamilyDoc;
   logs: CareLog[];
+  stash: StashBag[];
   nowMs: number;
   isDark: boolean;
   filterType: 'all' | 'feed' | 'pump';
@@ -48,6 +53,7 @@ const SIDE_LABELS: Record<CareLog['side'], string> = {
 export const HistoryView: React.FC<Props> = ({
   family,
   logs,
+  stash,
   nowMs,
   isDark,
   filterType,
@@ -56,8 +62,8 @@ export const HistoryView: React.FC<Props> = ({
   onChangeSelectedDay: setSelectedDay,
   onEditLog,
 }) => {
-
   const schedule = useMemo(() => getEffectiveSchedule(family, nowMs), [family, nowMs]);
+  const stashBySourceLogId = useMemo(() => buildStashBySourceLogId(stash), [stash]);
 
   const last7DaysData = useMemo(() => {
     const startToday = getStartOfLocalDay(nowMs);
@@ -83,12 +89,13 @@ export const HistoryView: React.FC<Props> = ({
       const k = getDayKey(log.happenedAt);
       const bucket = map.get(k);
       if (!bucket) continue;
-      if (log.type === 'pump') bucket.pumped += log.amountMl;
-      else if (log.type === 'feed_bottle') bucket.fedBottle += log.amountMl;
+      if (log.type === 'pump') {
+        bucket.pumped += getPumpLogDisplayFromStash(log, stashBySourceLogId).knownMl;
+      } else if (log.type === 'feed_bottle') bucket.fedBottle += log.amountMl;
       else if (log.type === 'feed_direct') bucket.directMin += log.durationMin;
     }
     return buckets;
-  }, [logs, nowMs]);
+  }, [logs, stashBySourceLogId, nowMs]);
 
   const filteredLogs = useMemo(() => {
     return logs.filter((log) => {
@@ -101,14 +108,18 @@ export const HistoryView: React.FC<Props> = ({
 
   const dayTotals = useMemo(() => {
     let pumped = 0;
+    let pumpedHasUnknown = false;
     let fedMilk = 0;
     let formula = 0;
     let directMin = 0;
     let directCount = 0;
     for (const log of logs) {
       if (selectedDay && getDayKey(log.happenedAt) !== selectedDay) continue;
-      if (log.type === 'pump') pumped += log.amountMl;
-      else if (log.type === 'feed_bottle') {
+      if (log.type === 'pump') {
+        const info = getPumpLogDisplayFromStash(log, stashBySourceLogId);
+        pumped += info.knownMl;
+        if (info.hasUnknownRemainder) pumpedHasUnknown = true;
+      } else if (log.type === 'feed_bottle') {
         if (log.milkSource === 'formula') formula += log.amountMl;
         else fedMilk += log.amountMl;
       } else {
@@ -116,8 +127,16 @@ export const HistoryView: React.FC<Props> = ({
         directMin += log.durationMin;
       }
     }
-    return { pumped, fedMilk, formula, directMin, directCount, net: pumped - fedMilk };
-  }, [logs, selectedDay]);
+    return {
+      pumped,
+      pumpedHasUnknown,
+      fedMilk,
+      formula,
+      directMin,
+      directCount,
+      net: pumped - fedMilk,
+    };
+  }, [logs, stashBySourceLogId, selectedDay]);
 
   const dayButtons = useMemo(() => {
     return last7DaysData.slice().reverse();
@@ -319,8 +338,14 @@ export const HistoryView: React.FC<Props> = ({
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-[var(--muted)]">Mẹ hút sữa</span>
-              <strong className="font-mono-num text-[var(--accent)]">
-                {dayTotals.pumped} ml
+              <strong
+                className={`font-mono-num ${
+                  dayTotals.pumpedHasUnknown ? 'text-[var(--warning)]' : 'text-[var(--accent)]'
+                }`}
+              >
+                {dayTotals.pumpedHasUnknown
+                  ? `${dayTotals.pumped} + ? ml`
+                  : `${dayTotals.pumped} ml`}
               </strong>
             </div>
             <div className="flex items-center justify-between gap-2">
@@ -344,8 +369,8 @@ export const HistoryView: React.FC<Props> = ({
                 }`}
               >
                 {dayTotals.net >= 0
-                  ? `Dư +${dayTotals.net} ml`
-                  : `Hụt ${Math.abs(dayTotals.net)} ml`}
+                  ? `Dư +${dayTotals.net} ml${dayTotals.pumpedHasUnknown ? ' (+ ?)' : ''}`
+                  : `Hụt ${Math.abs(dayTotals.net)} ml${dayTotals.pumpedHasUnknown ? ' (+ ?)' : ''}`}
               </strong>
             </p>
           )}
@@ -360,7 +385,9 @@ export const HistoryView: React.FC<Props> = ({
           </div>
         ) : (
           <ul className="divide-y divide-[var(--border)]">
-            {filteredLogs.map((log) => (
+            {filteredLogs.map((log) => {
+              const pumpInfo = getPumpLogDisplayFromStash(log, stashBySourceLogId);
+              return (
               <li key={log.id}>
                 <button
                   type="button"
@@ -409,13 +436,22 @@ export const HistoryView: React.FC<Props> = ({
                           Chưa ghi phút
                         </span>
                       ) : null
-                    ) : log.type === 'pump' && log.amountMl === 0 ? (
+                    ) : log.type === 'pump' && pumpInfo.hasUnknownRemainder ? (
+                      <>
+                        <span className="text-sm font-semibold font-mono-num text-[var(--warning)]">
+                          {pumpInfo.knownMl} + ? ml
+                        </span>
+                        <span className="block text-[10.5px] font-medium text-[var(--primary)]">
+                          Đang dở
+                        </span>
+                      </>
+                    ) : log.type === 'pump' && pumpInfo.isUnmeasured ? (
                       <span className="text-xs font-medium text-[var(--warning)]">
                         Chưa ghi ml
                       </span>
                     ) : (
                       <span className="text-sm font-semibold font-mono-num text-[var(--foreground)]">
-                        {log.amountMl} ml
+                        {log.type === 'pump' ? pumpInfo.knownMl : log.amountMl} ml
                       </span>
                     )}
                     {log.type === 'pump' && (log.leftMl > 0 || log.rightMl > 0) && (
@@ -426,7 +462,8 @@ export const HistoryView: React.FC<Props> = ({
                   </div>
                 </button>
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
       </section>

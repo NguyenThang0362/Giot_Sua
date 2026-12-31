@@ -626,8 +626,41 @@ export async function createCareLogAtomic(
             happenedAt,
             input.updateStashVolumeMl
           );
+          const sourceLogId =
+            typeof raw.sourceLogId === 'string' ? raw.sourceLogId : '';
+          const confirmedTotal =
+            typeof computed.patch.originalVolumeMl === 'number'
+              ? computed.patch.originalVolumeMl
+              : 0;
+          let sourceLogPatch: {
+            ref: ReturnType<typeof doc>;
+            data: { amountMl: number; leftMl?: number; rightMl?: number; updatedAt: ReturnType<typeof serverTimestamp> };
+          } | null = null;
+          if (computed.closed && sourceLogId && confirmedTotal > 0) {
+            const sRef = doc(db, 'families', familyId, 'logs', sourceLogId);
+            const sSnap = await tx.get(sRef);
+            if (sSnap.exists()) {
+              const sRaw = sSnap.data();
+              if (sRaw.type === 'pump' && (Number(sRaw.amountMl) || 0) !== confirmedTotal) {
+                const splitSum = (Number(sRaw.leftMl) || 0) + (Number(sRaw.rightMl) || 0);
+                sourceLogPatch = {
+                  ref: sRef,
+                  data: {
+                    amountMl: clampInt(confirmedTotal, 0, MAX_AMOUNT_ML),
+                    ...(splitSum > 0 && splitSum !== confirmedTotal
+                      ? { leftMl: 0, rightMl: 0 }
+                      : {}),
+                    updatedAt: serverTimestamp(),
+                  },
+                };
+              }
+            }
+          }
           tx.update(bagRef, computed.patch);
           tx.set(logRef, logPayload);
+          if (sourceLogPatch) {
+            tx.update(sourceLogPatch.ref, sourceLogPatch.data);
+          }
           return computed;
         });
 
@@ -1108,11 +1141,33 @@ export async function updateStashBagVolume(
   }
 
   try {
-    await updateDoc(doc(db, 'families', familyId, 'stash', bagId), {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'families', familyId, 'stash', bagId), {
       volumeMl: nextRemaining,
       originalVolumeMl: nextOrig,
       updatedAt: serverTimestamp(),
     });
+    const sourceLogId = options?.bag?.sourceLogId || '';
+    if (sourceLogId && nextOrig > 0) {
+      try {
+        const sRef = doc(db, 'families', familyId, 'logs', sourceLogId);
+        const sSnap = await getDoc(sRef);
+        if (sSnap.exists()) {
+          const sRaw = sSnap.data();
+          if (sRaw.type === 'pump' && (Number(sRaw.amountMl) || 0) !== nextOrig) {
+            const splitSum = (Number(sRaw.leftMl) || 0) + (Number(sRaw.rightMl) || 0);
+            batch.update(sRef, {
+              amountMl: clampInt(nextOrig, 0, MAX_AMOUNT_ML),
+              ...(splitSum > 0 && splitSum !== nextOrig ? { leftMl: 0, rightMl: 0 } : {}),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      } catch {
+        // Offline or unreadable source log — still commit bag update; UI stays synced via stash map.
+      }
+    }
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1176,6 +1231,34 @@ export async function markStashBagUsed(
       usedLogId: '',
       updatedAt: serverTimestamp(),
     });
+  }
+
+  const finalOrig = options.alsoLogFeed
+    ? prevOrig > 0
+      ? prevOrig
+      : clampInt(clampInt(prevUsed + drawMl, 0, MAX_STASH_USED_ML), 0, MAX_STASH_ML)
+    : prevOrig > 0
+    ? prevOrig
+    : clampInt(Math.max(prevUsed, drawMl), 0, MAX_STASH_ML);
+
+  if (bag.sourceLogId && finalOrig > 0) {
+    try {
+      const sRef = doc(db, 'families', familyId, 'logs', bag.sourceLogId);
+      const sSnap = await getDoc(sRef);
+      if (sSnap.exists()) {
+        const sRaw = sSnap.data();
+        if (sRaw.type === 'pump' && (Number(sRaw.amountMl) || 0) !== finalOrig) {
+          const splitSum = (Number(sRaw.leftMl) || 0) + (Number(sRaw.rightMl) || 0);
+          batch.update(sRef, {
+            amountMl: clampInt(finalOrig, 0, MAX_AMOUNT_ML),
+            ...(splitSum > 0 && splitSum !== finalOrig ? { leftMl: 0, rightMl: 0 } : {}),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    } catch {
+      // Offline or unreadable source log — still commit bag update; UI stays synced via stash map.
+    }
   }
 
   try {

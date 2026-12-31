@@ -12,8 +12,10 @@ import {
 } from 'lucide-react';
 import type { ActiveDirectTimer, CareLog, FamilyDoc, StashBag } from '../lib/types';
 import {
+  buildStashBySourceLogId,
   getBagOriginalMl,
   getBagRemainingMl,
+  getPumpLogDisplayFromStash,
   isBagOpenPartial,
 } from '../lib/stash';
 import {
@@ -68,6 +70,7 @@ export const DashboardView: React.FC<Props> = ({
   onOpenSettings,
 }) => {
   const [balanceWindow, setBalanceWindow] = useState<'today' | '24h'>('today');
+  const stashBySourceLogId = useMemo(() => buildStashBySourceLogId(stash), [stash]);
 
   const age = useMemo(
     () => calculateAgeDetail(family.birthDate, nowMs),
@@ -118,6 +121,7 @@ export const DashboardView: React.FC<Props> = ({
         : nowMs - 24 * 60 * 60 * 1000;
 
     let pumpedMl = 0;
+    let pumpedHasUnknown = false;
     let pumpCount = 0;
     let fedBreastMilkMl = 0;
     let breastMilkBottleCount = 0;
@@ -130,7 +134,9 @@ export const DashboardView: React.FC<Props> = ({
     for (const log of logs) {
       if (log.happenedAt < cutoff || log.happenedAt > nowMs + 5 * 60 * 1000) continue;
       if (log.type === 'pump') {
-        pumpedMl += log.amountMl;
+        const info = getPumpLogDisplayFromStash(log, stashBySourceLogId);
+        pumpedMl += info.knownMl;
+        if (info.hasUnknownRemainder) pumpedHasUnknown = true;
         pumpCount += 1;
       } else if (log.type === 'feed_bottle') {
         bottleCount += 1;
@@ -160,6 +166,7 @@ export const DashboardView: React.FC<Props> = ({
 
     return {
       pumpedMl,
+      pumpedHasUnknown,
       pumpCount,
       fedBreastMilkMl,
       breastMilkBottleCount,
@@ -173,7 +180,7 @@ export const DashboardView: React.FC<Props> = ({
       targetProgress,
       pumpProgress,
     };
-  }, [logs, balanceWindow, nowMs, schedule.dailyTargetMl]);
+  }, [logs, stashBySourceLogId, balanceWindow, nowMs, schedule.dailyTargetMl]);
 
   const stashSummary = useMemo(() => {
     let chilledMl = 0;
@@ -564,8 +571,12 @@ export const DashboardView: React.FC<Props> = ({
           <div className="grid grid-cols-3 gap-2 sm:gap-4">
             <div>
               <p className="text-[11px] text-[var(--muted)]">Sữa mẹ hút</p>
-              <p className="font-mono-num text-lg sm:text-2xl font-semibold text-[var(--accent)] mt-0.5">
-                {balance.pumpedMl}
+              <p
+                className={`font-mono-num text-lg sm:text-2xl font-semibold mt-0.5 ${
+                  balance.pumpedHasUnknown ? 'text-[var(--warning)]' : 'text-[var(--accent)]'
+                }`}
+              >
+                {balance.pumpedHasUnknown ? `${balance.pumpedMl}+?` : balance.pumpedMl}
                 <span className="text-[11px] font-normal text-[var(--muted)] ml-0.5">ml</span>
               </p>
               <p className="text-[11px] text-[var(--muted)]">{balance.pumpCount} cữ</p>
@@ -646,8 +657,8 @@ export const DashboardView: React.FC<Props> = ({
                   }`}
                 >
                   {balance.netBreastMilkMl >= 0
-                    ? `Dư +${balance.netBreastMilkMl} ml`
-                    : `Hụt ${Math.abs(balance.netBreastMilkMl)} ml`}
+                    ? `Dư +${balance.netBreastMilkMl} ml${balance.pumpedHasUnknown ? ' (+ ?)' : ''}`
+                    : `Hụt ${Math.abs(balance.netBreastMilkMl)} ml${balance.pumpedHasUnknown ? ' (+ ?)' : ''}`}
                 </strong>
               </span>
             )}
@@ -757,7 +768,9 @@ export const DashboardView: React.FC<Props> = ({
           </div>
         ) : (
           <ul className="divide-y divide-[var(--border)]">
-            {recentLogs.map((log) => (
+            {recentLogs.map((log) => {
+              const pumpInfo = getPumpLogDisplayFromStash(log, stashBySourceLogId);
+              return (
               <li key={log.id}>
                 <button
                   type="button"
@@ -816,13 +829,22 @@ export const DashboardView: React.FC<Props> = ({
                           Chưa ghi phút
                         </span>
                       ) : null
-                    ) : log.type === 'pump' && log.amountMl === 0 ? (
+                    ) : log.type === 'pump' && pumpInfo.hasUnknownRemainder ? (
+                      <>
+                        <span className="font-mono-num text-xs sm:text-sm font-semibold text-[var(--warning)]">
+                          {pumpInfo.knownMl} + ? ml
+                        </span>
+                        <span className="block text-[10px] font-medium text-[var(--primary)]">
+                          Đang dở
+                        </span>
+                      </>
+                    ) : log.type === 'pump' && pumpInfo.isUnmeasured ? (
                       <span className="text-xs font-medium text-[var(--warning)]">
                         Chưa ghi ml
                       </span>
                     ) : (
                       <span className="font-mono-num text-xs sm:text-sm font-semibold text-[var(--foreground)]">
-                        {log.amountMl} ml
+                        {log.type === 'pump' ? pumpInfo.knownMl : log.amountMl} ml
                       </span>
                     )}
                     {log.type === 'pump' && (log.leftMl > 0 || log.rightMl > 0) && (
@@ -833,7 +855,8 @@ export const DashboardView: React.FC<Props> = ({
                   </div>
                 </button>
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
       </section>

@@ -1,4 +1,4 @@
-import type { StashBag } from './types';
+import type { CareLog, StashBag } from './types';
 
 export function getBagUsedMl(bag: StashBag): number {
   return typeof bag.usedMl === 'number' && bag.usedMl > 0 ? Math.round(bag.usedMl) : 0;
@@ -55,4 +55,73 @@ export function getBagTotalUsedForDisplay(bag: StashBag): number {
   if (used > 0) return used;
   const orig = getBagOriginalMl(bag);
   return orig > 0 ? orig : Math.max(0, Math.round(bag.volumeMl));
+}
+
+export function buildStashBySourceLogId(stash: StashBag[]): Map<string, StashBag> {
+  const map = new Map<string, StashBag>();
+  for (const bag of stash) {
+    if (bag.sourceLogId) {
+      map.set(bag.sourceLogId, bag);
+    }
+  }
+  return map;
+}
+
+export function getPumpLogDisplayFromStash(
+  log: CareLog,
+  stashBySourceLogId: Map<string, StashBag>
+): {
+  knownMl: number;
+  hasUnknownRemainder: boolean;
+  isUnmeasured: boolean;
+  linkedBag: StashBag | null;
+} {
+  if (log.type !== 'pump') {
+    return {
+      knownMl: log.amountMl,
+      hasUnknownRemainder: false,
+      isUnmeasured: false,
+      linkedBag: null,
+    };
+  }
+
+  const bag = stashBySourceLogId.get(log.id) || null;
+  if (bag) {
+    const orig = getBagOriginalMl(bag);
+    const used = getBagUsedMl(bag);
+    if (isBagOpenPartial(bag) && orig === 0) {
+      return {
+        knownMl: Math.max(log.amountMl, used),
+        hasUnknownRemainder: true,
+        isUnmeasured: false,
+        linkedBag: bag,
+      };
+    }
+    if (orig > 0 && log.amountMl === 0) {
+      return {
+        knownMl: orig,
+        hasUnknownRemainder: false,
+        isUnmeasured: false,
+        linkedBag: bag,
+      };
+    }
+    if (bag.status === 'used' && log.amountMl === 0) {
+      const closedTotal = getBagTotalUsedForDisplay(bag);
+      if (closedTotal > 0) {
+        return {
+          knownMl: closedTotal,
+          hasUnknownRemainder: false,
+          isUnmeasured: false,
+          linkedBag: bag,
+        };
+      }
+    }
+  }
+
+  return {
+    knownMl: log.amountMl,
+    hasUnknownRemainder: false,
+    isUnmeasured: log.amountMl === 0,
+    linkedBag: bag,
+  };
 }

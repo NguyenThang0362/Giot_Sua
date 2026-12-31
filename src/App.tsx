@@ -816,6 +816,7 @@ function GiotSuaApp() {
           <HistoryView
             family={family}
             logs={logs}
+            stash={stash}
             nowMs={nowMs}
             isDark={isDark}
             filterType={historyFilterType}
